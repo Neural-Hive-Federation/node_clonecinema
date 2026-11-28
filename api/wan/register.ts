@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { WAN22_NOTEBOOK_JSON } from "./wan22_notebook_source.js";
+import { WAN22_NOTEBOOK_JSON } from "../../server/lib/wan22_notebook_source.js";
 
 export { WAN22_NOTEBOOK_JSON };
 
