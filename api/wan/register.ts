@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
-import WAN22_NOTEBOOK_DATA from "./wan22_notebook.json";
+import { WAN22_NOTEBOOK_JSON } from "./wan22_notebook_source.js";
 
-export const WAN22_NOTEBOOK_JSON = JSON.stringify(WAN22_NOTEBOOK_DATA);
+export { WAN22_NOTEBOOK_JSON };
 
 export const config = {
   maxDuration: 60,
