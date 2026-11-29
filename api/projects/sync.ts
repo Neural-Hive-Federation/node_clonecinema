@@ -111,6 +111,30 @@ export default async function handler(req: any, res: any) {
       }
 
       const row = toDbRow(project);
+
+      // SERIE X ELITE: Evitar que clientes frontend con estado desactualizado
+      // sobreescriban planos que ya fueron renderizados y guardados en DB por el backend/Kaggle
+      const { data: existing } = await supabase
+        .from("projects")
+        .select("shots")
+        .eq("id", project.id)
+        .maybeSingle();
+
+      if (existing && Array.isArray(existing.shots)) {
+        row.shots = (row.shots || []).map((newShot: any) => {
+          const oldShot = existing.shots.find((os: any) => os.id === newShot.id || os.number === newShot.number);
+          if (oldShot && oldShot.videoUrl && !newShot.videoUrl) {
+            return {
+              ...newShot,
+              videoUrl: oldShot.videoUrl,
+              status: oldShot.status || "ready",
+              duration: oldShot.duration || newShot.duration || 4.06,
+            };
+          }
+          return newShot;
+        });
+      }
+
       const { error } = await supabase
         .from("projects")
         .upsert(row, { onConflict: "id" });
