@@ -476,8 +476,17 @@ export function runContinuityAudit(project: Project): AuditIssue[] {
     const audioSec = Number(shot.audioDuration) || (shot.audioUrl ? estimatedAudioSec : 0);
     const targetSec = Number(shot.seconds) || 3;
 
-    // Si tiene video renderizado y el audio o guion requiere más tiempo del que ofrece un clip corto estándar (~2.06s)
-    if (shot.videoUrl && (audioSec > 2.3 || targetSec > 2.3)) {
+    // Duración real del video generado: toma shot.duration, o la longitud de segmentos encadenados, o targetSec si está listo
+    const recordedDuration = Number((shot as any).duration) || 0;
+    const segmentsDuration = Array.isArray(shot.videoSegments) && shot.videoSegments.length > 0 ? shot.videoSegments.length * 2.06 : 0;
+    const effectiveVideoSec = recordedDuration > 0 
+      ? recordedDuration 
+      : segmentsDuration > 0 
+        ? segmentsDuration 
+        : (shot.videoUrl ? (targetSec >= 4 ? targetSec : 2.06) : 0);
+
+    // Solo alertar si el video realmente renderizado es perceptiblemente más corto que el audio que debe reproducirse
+    if (shot.videoUrl && audioSec > 0 && effectiveVideoSec < (audioSec - 0.4)) {
       const neededSec = Math.max(targetSec, Math.ceil(audioSec));
       issues.push({
         id: `video_too_short_for_audio_${shot.id}`,
@@ -486,7 +495,7 @@ export function runContinuityAudit(project: Project): AuditIssue[] {
         shotNumber: shot.number,
         shotId: shot.id,
         title: `El plano ${shot.number} es demasiado corto en vídeo para la longitud del audio`,
-        description: `El video renderizado es de ~2.1s pero el audio de este plano requiere ~${neededSec}s para completarse. La locución o los subtítulos podrían entrecortarse o quedar con imagen congelada.`,
+        description: `El video renderizado es de ~${effectiveVideoSec.toFixed(1)}s pero el audio de este plano requiere ~${neededSec}s para completarse. La locución o los subtítulos podrían entrecortarse o quedar con imagen congelada.`,
         detail: `Enviar a renderizar nuevamente el plano ${shot.number} para poder hacer que dure lo suficiente (${neededSec}s) y el audio con los subtítulos pueda oírse y leerse sin cortes.`,
         fixes: [
           {

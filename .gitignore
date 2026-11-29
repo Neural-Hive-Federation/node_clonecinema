@@ -31,4 +31,5 @@ kaggle.json
 .env*.local
 
 kaggle_output/
+kaggle/output*/
 generated_audio_urls.json

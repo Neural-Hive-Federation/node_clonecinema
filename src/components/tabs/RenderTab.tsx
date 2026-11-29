@@ -169,6 +169,48 @@ export function RenderTab({
     return () => clearInterval(timer);
   }, [project.shots, bulkRendering]);
 
+  // Auto-sincronización en tiempo real con Supabase para mostrar videos recién completados por Kaggle
+  useEffect(() => {
+    if (bulkRendering) return;
+    const hasUnfinished = (project.shots || []).some((s) => !s.videoUrl);
+    if (!hasUnfinished) return;
+
+    const syncTimer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/projects/sync");
+        if (res.ok) {
+          const data = await res.json();
+          const currentP = (data.projects || []).find((p: Project) => p.id === project.id);
+          if (currentP && Array.isArray(currentP.shots)) {
+            patch((prev) => {
+              let updated = false;
+              const mergedShots = (prev.shots || []).map((localShot) => {
+                const remoteShot = currentP.shots.find((rs: Shot) => rs.id === localShot.id);
+                if (remoteShot && remoteShot.videoUrl && remoteShot.videoUrl !== localShot.videoUrl) {
+                  updated = true;
+                  return {
+                    ...localShot,
+                    videoUrl: remoteShot.videoUrl,
+                    status: "ready" as const,
+                    duration: remoteShot.duration || 4.06,
+                    seconds: remoteShot.seconds || localShot.seconds || 4,
+                    error: undefined,
+                    isQueued: false,
+                    operationName: undefined,
+                  };
+                }
+                return localShot;
+              });
+              return updated ? { shots: mergedShots } : prev;
+            });
+          }
+        }
+      } catch {}
+    }, 8000);
+
+    return () => clearInterval(syncTimer);
+  }, [project.id, project.shots, patch, bulkRendering]);
+
   // Orquestador Secuencial con Frame-Chaining Continuo (Micro-Storyboards)
   async function renderShotSequential(
     shot: Shot,
