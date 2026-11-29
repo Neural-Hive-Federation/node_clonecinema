@@ -132,6 +132,7 @@ export interface Shot {
   operationName?: string;
   status?: ShotStatus;
   error?: string;
+  isQueued?: boolean;
 }
 
 export interface LoraConfig {

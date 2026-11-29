@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import { CircleAlert, Clapperboard, Download, Play, RotateCw, Sparkles, ListFilter, Check, X, ChevronDown, StopCircle, Wand2, Clock } from "lucide-react";
 import type { Project, ProjectUpdater, Shot } from "../../types";
-import { isPaymentRequired, startVideo, videoStatus, waitForJobFull } from "../../lib/api";
+import { isPaymentRequired, startVideo, videoStatus, waitForJobFull, cancelVideoJob } from "../../lib/api";
 import { extractLastFrameFromVideo } from "../../lib/videoUtils";
 import { useSession } from "../../context/SessionContext";
 import { FORMAT_CLASS, Section, Spinner } from "../ui";
@@ -137,13 +137,31 @@ export function RenderTab({
         try {
           const res = await videoStatus(shot.operationName!);
           if (res.done && res.videoUrl) {
-            updateShot(shot.id, { status: "ready", videoUrl: res.videoUrl });
+            updateShot(shot.id, {
+              status: "ready",
+              videoUrl: res.videoUrl,
+              error: undefined,
+              isQueued: false,
+            });
             void refreshAccount();
+          } else if (res.status === "queued" || res.isQueued) {
+            updateShot(shot.id, {
+              status: "rendering",
+              isQueued: true,
+              error: undefined,
+            });
+          } else if (res.status === "running") {
+            updateShot(shot.id, {
+              status: "rendering",
+              isQueued: false,
+              error: undefined,
+            });
           } else if (res.error) {
-            updateShot(shot.id, { status: "error", error: res.error });
+            updateShot(shot.id, { status: "error", error: res.error, isQueued: false });
           }
         } catch (err: any) {
-          updateShot(shot.id, { status: "error", error: err?.message || "Render fallido" });
+          // Resiliencia: un microcorte puntual o fallo de conexión transitorio no destruye el estado del plano
+          console.warn(`[RenderTab Sondeo]: aviso transitorio consultando plano ${shot.number}:`, err?.message);
         }
       }
     }, 7000);
@@ -395,7 +413,21 @@ export function RenderTab({
   };
 
   const resetSingleShot = (shotId: string) => {
-    updateShot(shotId, { status: undefined, error: undefined, operationName: undefined });
+    updateShot(shotId, { status: undefined, error: undefined, operationName: undefined, isQueued: false });
+  };
+
+  const handleCancelShot = async (shotId: string, operationName?: string) => {
+    try {
+      if (operationName) {
+        await cancelVideoJob(operationName).catch(() => {});
+      }
+    } catch {}
+    updateShot(shotId, {
+      status: undefined,
+      error: undefined,
+      operationName: undefined,
+      isQueued: false,
+    });
   };
 
   const ready = (project.shots || []).filter((s) => s.videoUrl).length;
@@ -688,6 +720,29 @@ export function RenderTab({
                     </button>
                   </div>
                 </div>
+                {shot.status === "rendering" && !shot.videoUrl && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] text-amber-300">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                      </span>
+                      <span className="truncate">
+                        {shot.isQueued
+                          ? "Servidores ocupados (en cola). Aguarda o cancela:"
+                          : "Renderizando en GPU Wan 2.1..."}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelShot(shot.id, shot.operationName)}
+                      className="btn btn-ghost !px-2 !py-0.5 !text-[10px] text-zinc-300 hover:text-red-400 border border-zinc-700/60 hover:border-red-500/40 rounded transition shrink-0 cursor-pointer"
+                      title="Cancelar proceso y liberar plano"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
                 {shot.status === "error" && shot.error && !shot.videoUrl && (
                   <div className="mt-2 flex items-center justify-between gap-1 rounded bg-red-500/10 border border-red-500/20 px-2 py-1 text-[10.5px] text-red-400/90">
                     <span className="truncate flex-1">{shot.error}</span>

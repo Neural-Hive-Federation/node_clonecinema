@@ -263,8 +263,22 @@ export function startVideo(
 
 /** Acepta tanto jobs de Kaggle como operaciones de Veo. */
 export function videoStatus(id: string) {
-  return request<{ success: boolean; done: boolean; videoUrl?: string; error?: string }>(
-    `/api/jobs/${encodeURIComponent(id)}`
+  return request<{
+    success: boolean;
+    done: boolean;
+    status?: string;
+    isQueued?: boolean;
+    message?: string;
+    videoUrl?: string;
+    error?: string;
+  }>(`/api/jobs/${encodeURIComponent(id)}`);
+}
+
+/** Cancela un trabajo de renderizado en curso */
+export function cancelVideoJob(id: string) {
+  return post<{ success: boolean; cancelled: boolean; message?: string }>(
+    `/api/jobs/${encodeURIComponent(id)}`,
+    { action: "cancel" }
   );
 }
 

@@ -112,15 +112,52 @@ export default async function handler(req: any, res: any) {
     }
 
     const supabase = getSupabaseAdmin();
-    const { data: job, error: jobErr } = await supabase
-      .from("ai_jobs")
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
+    const cleanId = id.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
 
-    if (jobErr) {
-      console.error("[jobs/[id] Query Error]:", jobErr);
-      return res.status(500).json({ error: "Error consultando el trabajo en base de datos." });
+    let job: any = null;
+    if (isUuid) {
+      const { data, error: jobErr } = await supabase
+        .from("ai_jobs")
+        .select("*")
+        .eq("id", cleanId)
+        .maybeSingle();
+
+      if (jobErr) {
+        console.warn("[jobs/[id] UUID Query Warning]:", jobErr.message);
+      } else {
+        job = data;
+      }
+    } else {
+      // Búsqueda alternativa por kernel_ref para IDs no-UUID (ej: batch_id)
+      const { data } = await supabase
+        .from("ai_jobs")
+        .select("*")
+        .eq("kernel_ref", cleanId)
+        .maybeSingle();
+
+      if (data) {
+        job = data;
+      }
+    }
+
+    // Soporte para cancelación explícita por parte del usuario desde el frontend
+    if (req.method === "DELETE" || (req.method === "POST" && req.body?.action === "cancel")) {
+      if (job) {
+        await supabase
+          .from("ai_jobs")
+          .update({
+            status: "cancelled",
+            error: "Cancelado por el usuario desde el panel de control.",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", job.id);
+      }
+      return res.status(200).json({
+        success: true,
+        cancelled: true,
+        message: "El trabajo de renderizado ha sido cancelado con éxito.",
+      });
     }
 
     if (!job) {
@@ -129,7 +166,9 @@ export default async function handler(req: any, res: any) {
         success: true,
         jobId: id,
         status: "queued",
+        isQueued: true,
         done: false,
+        message: "Nuestros servidores actualmente están ocupados. Puedes esperar o cancelar el proceso para intentarlo más tarde.",
       });
     }
 
@@ -509,10 +548,22 @@ export default async function handler(req: any, res: any) {
           });
         }
 
+        if (kStatus === "QUEUED") {
+          return res.status(200).json({
+            success: true,
+            jobId: job.id,
+            status: "queued",
+            isQueued: true,
+            done: false,
+            message: "Nuestros servidores actualmente están ocupados. Puedes esperar o cancelar el proceso para intentarlo más tarde.",
+          });
+        }
+
         return res.status(200).json({
           success: true,
           jobId: job.id,
           status: "running",
+          isQueued: false,
           done: false,
         });
       } catch (kErr: any) {
@@ -521,6 +572,7 @@ export default async function handler(req: any, res: any) {
           success: true,
           jobId: job.id,
           status: "running",
+          isQueued: false,
           done: false,
         });
       }
