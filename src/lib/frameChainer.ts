@@ -161,3 +161,51 @@ export function buildChainedPayload(params: {
     chain_prompts: plan.chainPrompts,
   };
 }
+
+/**
+ * Construye dinámicamente un Payload de Lote (Batch) a partir de cualquier lista
+ * arbitraria de planos seleccionados por el usuario, sin restricciones de orden.
+ */
+export function buildBatchPayload(params: {
+  batchId?: string;
+  projectId: string;
+  aspectRatio?: string;
+  fps?: number;
+  steps?: number;
+  shots: Array<{
+    id: string;
+    number: number;
+    title?: string;
+    imageUrl?: string;
+    videoPrompt: string;
+    seconds?: number;
+  }>;
+}) {
+  const fps = params.fps || 16;
+  const steps = params.steps || 20;
+
+  const batchShots = params.shots.map((s) => {
+    const dur = s.seconds || 4;
+    const plan = calculateChainedPlan(dur, s.videoPrompt, { fps });
+    return {
+      shot_id: s.id,
+      shot_number: s.number,
+      title: s.title || `Plano ${s.number}`,
+      image_url: s.imageUrl || "",
+      chain_prompts: plan.chainPrompts,
+      steps,
+      fps,
+      target_duration_sec: plan.totalDurationSec,
+    };
+  });
+
+  return {
+    batch_id: params.batchId || `wan_batch_${Date.now()}`,
+    project_id: params.projectId,
+    mode: "batch_shots",
+    aspect_ratio: params.aspectRatio || "safe_9:16",
+    fps,
+    total_shots: batchShots.length,
+    shots: batchShots,
+  };
+}

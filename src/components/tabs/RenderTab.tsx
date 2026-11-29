@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useRef } from "react";
-import { CircleAlert, Clapperboard, Download, Play, RotateCw, Sparkles, ListFilter, Check, X, ChevronDown, StopCircle, Wand2, Clock } from "lucide-react";
+import { CircleAlert, Clapperboard, Download, Play, RotateCw, Sparkles, ListFilter, Check, X, ChevronDown, StopCircle, Wand2, Clock, Copy } from "lucide-react";
 import type { Project, ProjectUpdater, Shot } from "../../types";
 import { isPaymentRequired, startVideo, videoStatus, waitForJobFull, cancelVideoJob } from "../../lib/api";
 import { extractLastFrameFromVideo } from "../../lib/videoUtils";
+import { buildBatchPayload } from "../../lib/frameChainer";
 import { useSession } from "../../context/SessionContext";
 import { FORMAT_CLASS, Section, Spinner } from "../ui";
 
@@ -19,6 +20,7 @@ export function RenderTab({
   // Estados para selección y renderizado por lote de video
   const [selectedForBatch, setSelectedForBatch] = useState<string[]>([]);
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [copiedPayload, setCopiedPayload] = useState(false);
   const [bulkRendering, setBulkRendering] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{
     current: number;
@@ -314,7 +316,22 @@ export function RenderTab({
     }
   }
 
-  // Renderizado por lotes secuencial con orden estricto de planos para concordancia perfecta
+  const handleCopyPayloadJson = () => {
+    const targetShots = (project.shots || []).filter((s) => selectedForBatch.includes(s.id));
+    if (targetShots.length === 0) return;
+    const payload = buildBatchPayload({
+      projectId: project.id,
+      shots: targetShots,
+      aspectRatio: project.format || "safe_9:16",
+      fps: 16,
+      steps: 20,
+    });
+    navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+    setCopiedPayload(true);
+    setTimeout(() => setCopiedPayload(false), 3000);
+  };
+
+  // Renderizado por lotes dinámico: Si el túnel local no está online, despacha el lote completo a Kaggle GPU
   async function renderBatch(targetIds?: string[]) {
     const ids = targetIds || (selectedForBatch.length > 0 ? selectedForBatch : (project.shots || []).map((s) => s.id));
     const targetShots = (project.shots || [])
@@ -328,38 +345,61 @@ export function RenderTab({
     abortControllerRef.current = new AbortController();
     setError(null);
 
-    // Pre-flight SaaS Autónomo: Si la GPU está apagada, la despertamos automáticamente vía API
+    // Si el servidor ComfyUI en caliente no está conectado, despachamos el lote dinámico directamente a Kaggle GPU (Wan 2.1)
     if (!gatewayStatus.online) {
       setBulkProgress({
         current: 0,
         total: targetShots.length,
         shotNumber: 0,
-        title: "Arranque Autónomo de GPU",
-        statusText: "🚀 Despertando servidor GPU Wan 2.2 en la nube (arranque automático, espere ~60-90s)...",
+        title: "Despacho a Kaggle GPU (Wan 2.1)",
+        statusText: `🚀 Empujando lote dinámico de ${targetShots.length} planos seleccionados a la GPU de Kaggle...`,
       });
 
       try {
-        await fetch("/api/wan/register", {
+        const res = await fetch("/api/generate/batch", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "wake" }),
+          body: JSON.stringify({
+            projectId: project.id,
+            shotIds: ids,
+            aspectRatio: project.format || "safe_9:16",
+            steps: 20,
+          }),
         });
 
-        // Sondear hasta que el túnel esté online (hasta 120s)
-        for (let i = 0; i < 24; i++) {
-          if (abortBulkRef.current) break;
-          await new Promise((r) => setTimeout(r, 5000));
-          const check = await fetch("/api/wan/register");
-          if (check.ok) {
-            const cData = await check.json();
-            if (cData.online) {
-              setGatewayStatus((prev) => ({ ...prev, online: true, status: "running" }));
-              break;
-            }
-          }
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || "Error al despachar el lote a Kaggle.");
         }
-      } catch (e) {
-        console.warn("Fallo en arranque automático GPU:", e);
+
+        const data = await res.json();
+        patch((prev) => ({
+          shots: (prev.shots || []).map((s) =>
+            ids.includes(s.id)
+              ? { ...s, status: "rendering" as const, isQueued: true, operationName: data.jobId }
+              : s
+          ),
+        }));
+
+        setBulkProgress({
+          current: targetShots.length,
+          total: targetShots.length,
+          shotNumber: 0,
+          title: "¡Lote en Proceso en Kaggle GPU!",
+          statusText: `🎉 Los ${targetShots.length} planos están procesándose en la nube. Se actualizarán automáticamente aquí a medida que finalicen.`,
+        });
+
+        setTimeout(() => {
+          setBulkRendering(false);
+          setBulkProgress(null);
+        }, 5000);
+        return;
+      } catch (kErr: any) {
+        console.error("[Kaggle Batch Dispatch error]:", kErr);
+        setError(kErr?.message || "Error al despachar lote a Kaggle.");
+        setBulkRendering(false);
+        setBulkProgress(null);
+        return;
       }
     }
 
@@ -937,6 +977,16 @@ export function RenderTab({
               </div>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedForBatch.length === 0}
+                  onClick={handleCopyPayloadJson}
+                  className="btn btn-ghost !px-2.5 !py-1.5 text-[11px] text-zinc-300 hover:text-white border border-zinc-700/60 flex items-center gap-1.5 cursor-pointer rounded-lg"
+                  title="Copiar JSON del lote para ejecutarlo en un cuaderno de Kaggle u otro entorno"
+                >
+                  {copiedPayload ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                  <span>{copiedPayload ? "¡JSON Copiado!" : "Copiar Payload JSON"}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowBatchModal(false)}
