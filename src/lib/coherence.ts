@@ -76,8 +76,12 @@ export function synthesizeCharacterPrompt(char: Character, globalStyle?: string)
  * Enfatiza la atmósfera, paleta de colores y arquitectura para mantener la coherencia espacial.
  */
 export function synthesizeLocationPrompt(loc: LocationRef, globalStyle?: string): string {
-  const styleAnchor = globalStyle ? `Art Style: ${globalStyle}.` : "Style: Cinematic film set design.";
-  return `${styleAnchor} Cinematic environment establishing shot of ${loc.name}. Atmosphere: ${loc.timeOfDay} lighting. Description: ${loc.description}. Spatial depth, architectural integrity, authentic environmental textures, cinematic lighting and color palette, 8k masterpiece.`;
+  const isRunway = /pasarela|runway|catwalk|desfile/i.test(`${loc.name} ${loc.description}`);
+  const runwayDetails = isRunway
+    ? "Real authentic high fashion runway stage (Paris Fashion Week Grand Palais style), dark matte wooden catwalk, soft warm ceiling spot lighting, elegant blurred audience in distance, luxurious real event venue architecture, realistic textures, zero sci-fi, zero neon, zero glowing lights."
+    : "";
+  const styleAnchor = globalStyle ? `Art Style: ${globalStyle}.` : "Style: High-end architectural photography.";
+  return `${styleAnchor} Cinematic empty environment establishing shot of ${loc.name}. Atmosphere: ${loc.timeOfDay} lighting. Description: ${loc.description}. ${runwayDetails} Pristine empty stage ready for show, absolutely no people, no humans, no models, architectural interior photography, spatial depth, 8k masterpiece.`;
 }
 
 /**

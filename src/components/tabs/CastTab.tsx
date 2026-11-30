@@ -56,6 +56,61 @@ export function CastTab({
 
   const [busyVoiceId, setBusyVoiceId] = useState<string | null>(null);
 
+  // Sincronización inteligente de Actrices y Diseños para Catálogos / Anuncios de Moda
+  const shotsWithImages = (project.shots || []).filter((s) => Boolean(s.imageUrl));
+
+  const handleSyncFashionCast = () => {
+    if (shotsWithImages.length === 0) return;
+
+    const newCharacters: Character[] = shotsWithImages.map((s, idx) => {
+      const existingChr = project.characters?.[idx];
+      return {
+        id: s.characterId || existingChr?.id || uid("chr"),
+        name: `Modelo Actriz ${s.number}: ${s.title || `Look ${s.number}`}`,
+        role: "Actriz / Modelo de Pasarela",
+        description: s.action || `Modelo luciendo el look ${s.number} en la pasarela`,
+        color: "#c8fa5a",
+        avatarUrl: s.imageUrl,
+        castingVariations: [s.imageUrl!],
+      };
+    });
+
+    const newProps: PropItem[] = shotsWithImages.map((s, idx) => {
+      const existingProp = project.props?.[idx];
+      return {
+        id: s.propId || existingProp?.id || uid("prp"),
+        name: `Diseño Textil ${s.number}: ${s.title || `Look ${s.number}`}`,
+        category: "Diseño Textil Héroe",
+        description: s.voiceover || `Prenda de alta costura Look ${s.number}`,
+        color: "#eab308",
+        imageUrl: s.imageUrl,
+      };
+    });
+
+    const updatedShots = project.shots.map((s, idx) => {
+      const matchingChr = newCharacters[idx];
+      const matchingProp = newProps[idx];
+      return {
+        ...s,
+        characterId: matchingChr ? matchingChr.id : s.characterId,
+        propId: matchingProp ? matchingProp.id : s.propId,
+      };
+    });
+
+    patch({
+      characters: newCharacters,
+      props: newProps,
+      shots: updatedShots,
+    });
+  };
+
+  // Auto-sincronizar si hay múltiples fotos en los planos pero falta poblar el reparto
+  React.useEffect(() => {
+    if (shotsWithImages.length >= 2 && (project.characters || []).length <= 1) {
+      handleSyncFashionCast();
+    }
+  }, [shotsWithImages.length, project.characters?.length]);
+
   const setCharacters = (characters: Character[]) => patch({ characters });
   const setLocations = (locations: LocationRef[]) => patch({ locations });
   const setProps = (props: PropItem[]) => patch({ props });
@@ -135,7 +190,16 @@ export function CastTab({
     setError(null);
     try {
       const prompt = synthesizeLocationPrompt(location, project.style);
-      const imageUrl = await generateImage(prompt, project.format === "16:9" ? "16:9" : "9:16");
+      const negativePrompt = "people, human, person, woman, girl, model, face, body, crowd, futuristic, sci-fi, neon, glowing laser, 3d render, cartoon, deformed, low quality";
+      const imageUrl = await generateImage(
+        prompt,
+        project.format === "16:9" ? "16:9" : "9:16",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        negativePrompt
+      );
       updateLocation(location.id, { imageUrl });
       void refreshAccount();
     } catch (err: any) {
@@ -235,24 +299,36 @@ export function CastTab({
           title="Personajes y Protagonistas"
           subtitle="Referencias bloqueadas: genera una hoja de casting con 4 variaciones y elige tu rostro favorito."
           action={
-            <button
-              className="btn btn-ghost text-[11.5px]"
-              onClick={() =>
-                setCharacters([
-                  ...project.characters,
-                  {
-                    id: uid("chr"),
-                    name: "Nuevo personaje",
-                    role: "Protagonista",
-                    description: "",
-                    wardrobe: "",
-                    color: "#c8fa5a",
-                  },
-                ])
-              }
-            >
-              <Plus size={14} className="text-signal" /> Añadir
-            </button>
+            <div className="flex items-center gap-2">
+              {shotsWithImages.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost text-[11px] text-signal border border-signal/40 bg-signal/10 hover:bg-signal/20 transition flex items-center gap-1.5"
+                  onClick={handleSyncFashionCast}
+                  title="Vincular automáticamente cada plano con su actriz y diseño correspondiente"
+                >
+                  <Sparkles size={13} /> Vincular {shotsWithImages.length} Actrices y Diseños
+                </button>
+              )}
+              <button
+                className="btn btn-ghost text-[11.5px]"
+                onClick={() =>
+                  setCharacters([
+                    ...project.characters,
+                    {
+                      id: uid("chr"),
+                      name: "Nuevo personaje",
+                      role: "Protagonista",
+                      description: "",
+                      wardrobe: "",
+                      color: "#c8fa5a",
+                    },
+                  ])
+                }
+              >
+                <Plus size={14} className="text-signal" /> Añadir
+              </button>
+            </div>
           }
         >
           {project.characters.length === 0 ? (
@@ -283,40 +359,49 @@ export function CastTab({
                         const file = e.dataTransfer.files?.[0];
                         if (file) handleUploadCharacter(c, file);
                       }}
-                      onClick={() =>
-                        c.avatarUrl &&
-                        setLightbox({
-                          src: c.avatarUrl,
-                          title: c.name,
-                          subtitle: `${c.role} · ${c.description || "Retrato de referencia"}`,
-                          character: c,
-                        })
-                      }
-                      title={c.avatarUrl ? "Clic para ampliar foto · O arrastra y suelta una imagen aquí" : "Arrastra y suelta una foto aquí o haz clic en Subir foto"}
+                      onClick={() => {
+                        const chrImg = c.avatarUrl || (c as any).referenceImage;
+                        if (chrImg) {
+                          setLightbox({
+                            src: chrImg,
+                            title: c.name,
+                            subtitle: `${c.role} · ${c.description || "Retrato de referencia"}`,
+                            character: c,
+                          });
+                        }
+                      }}
+                      title={c.avatarUrl || (c as any).referenceImage ? "Clic para ampliar foto · O arrastra y suelta una imagen aquí" : "Arrastra y suelta una foto aquí o haz clic en Subir foto"}
                       className={`relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-zinc-900 shadow-md transition ${
                         draggingId === c.id
                           ? "border-signal border-dashed ring-2 ring-signal/60 bg-signal/15 scale-105"
                           : "border-zinc-700/60"
-                      } ${c.avatarUrl ? "cursor-zoom-in group" : ""}`}
+                      } ${c.avatarUrl || (c as any).referenceImage ? "cursor-zoom-in group" : ""}`}
                     >
-                      {draggingId === c.id ? (
-                        <div className="flex flex-col items-center justify-center p-1 text-center animate-pulse">
-                          <Upload size={18} className="text-signal" />
-                          <span className="text-[9px] font-bold text-signal leading-tight mt-1">Soltar</span>
-                        </div>
-                      ) : c.avatarUrl ? (
-                        <>
-                          <img src={c.avatarUrl} alt={c.name} className="h-full w-full object-cover transition group-hover:scale-105" />
-                          <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition backdrop-blur-xs">
-                            <Maximize2 size={14} className="text-white drop-shadow" />
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex flex-col items-center justify-center text-center p-1">
-                          <UserRound size={26} style={{ color: c.color }} />
-                          <span className="text-[8px] text-zinc-500 font-medium mt-0.5">Drag & Drop</span>
-                        </div>
-                      )}
+                      {(() => {
+                        const chrImg = c.avatarUrl || (c as any).referenceImage;
+                        return (
+                          <>
+                            {draggingId === c.id ? (
+                              <div className="flex flex-col items-center justify-center p-1 text-center animate-pulse">
+                                <Upload size={18} className="text-signal" />
+                                <span className="text-[9px] font-bold text-signal leading-tight mt-1">Soltar</span>
+                              </div>
+                            ) : chrImg ? (
+                              <>
+                                <img src={chrImg} alt={c.name} className="h-full w-full object-cover transition group-hover:scale-105" />
+                                <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition backdrop-blur-xs">
+                                  <Maximize2 size={14} className="text-white drop-shadow" />
+                                </div>
+                              </>
+                            ) : (
+                              <div className="flex flex-col items-center justify-center text-center p-1">
+                                <UserRound size={26} style={{ color: c.color }} />
+                                <span className="text-[8px] text-zinc-500 font-medium mt-0.5">Drag & Drop</span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                       {busyChr === c.id && (
                         <div className="absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
                           <Spinner size={16} />
@@ -868,39 +953,48 @@ export function CastTab({
                           const file = e.dataTransfer.files?.[0];
                           if (file) handleUploadProp(p, file);
                         }}
-                        onClick={() =>
-                          p.imageUrl &&
-                          setLightbox({
-                            src: p.imageUrl,
-                            title: p.name,
-                            subtitle: `${p.category} · ${p.description || "Prop y objeto héroe"}`,
-                          })
-                        }
-                        title={p.imageUrl ? "Clic para ampliar prop · O arrastra y suelta una imagen aquí" : "Arrastra y suelta una imagen aquí o haz clic en Subir foto"}
+                        onClick={() => {
+                          const propImg = p.imageUrl || (p as any).referenceImage;
+                          if (propImg) {
+                            setLightbox({
+                              src: propImg,
+                              title: p.name,
+                              subtitle: `${p.category} · ${p.description || "Prop y objeto héroe"}`,
+                            });
+                          }
+                        }}
+                        title={p.imageUrl || (p as any).referenceImage ? "Clic para ampliar prop · O arrastra y suelta una imagen aquí" : "Arrastra y suelta una imagen aquí o haz clic en Subir foto"}
                         className={`relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-zinc-900 shadow-md transition ${
                           draggingId === p.id
                             ? "border-signal border-dashed ring-2 ring-signal/60 bg-signal/15 scale-105"
                             : "border-zinc-700/60"
-                        } ${p.imageUrl ? "cursor-zoom-in group" : ""}`}
+                        } ${p.imageUrl || (p as any).referenceImage ? "cursor-zoom-in group" : ""}`}
                       >
-                        {draggingId === p.id ? (
-                          <div className="flex flex-col items-center justify-center p-1 text-center animate-pulse">
-                            <Upload size={18} className="text-signal" />
-                            <span className="text-[9px] font-bold text-signal leading-tight mt-1">Soltar</span>
-                          </div>
-                        ) : p.imageUrl ? (
-                          <>
-                            <img src={p.imageUrl} alt={p.name} className="h-full w-full object-cover transition group-hover:scale-105" />
-                            <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition backdrop-blur-xs">
-                              <Maximize2 size={14} className="text-white drop-shadow" />
-                            </div>
-                          </>
-                        ) : (
-                          <div className="flex flex-col items-center justify-center text-center p-1">
-                            <Package size={24} style={{ color: p.color || "#f472b6" }} />
-                            <span className="text-[8px] text-zinc-500 font-medium mt-0.5">Drag & Drop</span>
-                          </div>
-                        )}
+                        {(() => {
+                          const propImg = p.imageUrl || (p as any).referenceImage;
+                          return (
+                            <>
+                              {draggingId === p.id ? (
+                                <div className="flex flex-col items-center justify-center p-1 text-center animate-pulse">
+                                  <Upload size={18} className="text-signal" />
+                                  <span className="text-[9px] font-bold text-signal leading-tight mt-1">Soltar</span>
+                                </div>
+                              ) : propImg ? (
+                                <>
+                                  <img src={propImg} alt={p.name} className="h-full w-full object-cover transition group-hover:scale-105" />
+                                  <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition backdrop-blur-xs">
+                                    <Maximize2 size={14} className="text-white drop-shadow" />
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="flex flex-col items-center justify-center text-center p-1">
+                                  <Package size={24} style={{ color: p.color || "#f472b6" }} />
+                                  <span className="text-[8px] text-zinc-500 font-medium mt-0.5">Drag & Drop</span>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                         {busyProp === p.id && (
                           <div className="absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
                             <Spinner size={16} />

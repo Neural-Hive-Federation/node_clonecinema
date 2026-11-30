@@ -178,6 +178,7 @@ export function ChatView({
           category: "Producto Héroe",
           description: "Foto de referencia del producto subida por el usuario para el anuncio",
           color: "#eab308",
+          imageUrl: img,
           referenceImage: img,
         });
       });
@@ -273,6 +274,54 @@ export function ChatView({
                 }
                 return shot;
               });
+
+              // Si el usuario subió múltiples prendas/modelos (ej: catálogo textil o desfile de modas),
+              // poblamos automáticamente las Actrices y Diseños para que aparezcan en Reparto y Sets
+              if (imageAttachments.length >= 2) {
+                const fashionCharacters: Character[] = imageAttachments.map((img, idx) => {
+                  const shotInfo = next.shots[idx];
+                  const existingChr = next.characters[idx];
+                  return {
+                    id: existingChr?.id || uid("chr"),
+                    name: existingChr?.name || `Modelo Actriz ${idx + 1}: ${shotInfo?.title || `Look ${idx + 1}`}`,
+                    role: "Actriz / Modelo de Pasarela",
+                    description: shotInfo?.action || `Modelo luciendo el diseño de alta costura ${idx + 1}`,
+                    color: "#c8fa5a",
+                    avatarUrl: img,
+                    castingVariations: [img],
+                  };
+                });
+
+                const fashionProps: PropItem[] = imageAttachments.map((img, idx) => {
+                  const shotInfo = next.shots[idx];
+                  const existingProp = next.props[idx];
+                  return {
+                    id: existingProp?.id || uid("prp"),
+                    name: existingProp?.name || `Diseño Textil ${idx + 1}: ${shotInfo?.title || `Look ${idx + 1}`}`,
+                    category: "Diseño Textil Héroe",
+                    description: shotInfo?.voiceover || `Prenda de colección de la fábrica textil`,
+                    color: "#eab308",
+                    imageUrl: img,
+                  };
+                });
+
+                next.shots = next.shots.map((shot, idx) => ({
+                  ...shot,
+                  characterId: fashionCharacters[idx]?.id || shot.characterId,
+                  propId: fashionProps[idx]?.id || shot.propId,
+                }));
+
+                next.characters = fashionCharacters;
+                next.props = fashionProps;
+
+                if (next.locations && next.locations.length > 0) {
+                  next.locations = next.locations.map((loc) => ({
+                    ...loc,
+                    name: "Pasarela Real de Alta Costura (Paris Fashion Week)",
+                    description: "Elegante pasarela real de alta costura, suelo de madera oscura sobria o negro mate, reflectores cenitales cálidos de pasarela y fondo elegante de salón de desfile, sin elementos futuristas ni luces de neón.",
+                  }));
+                }
+              }
             }
           }
           setJustApplied(true);
