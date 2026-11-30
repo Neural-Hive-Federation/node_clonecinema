@@ -1044,6 +1044,9 @@ TU METODOLOGÍA COMO DIRECTOR DE ANUNCIOS:
      * El usuario puede requerir un anuncio ágil de 3 a 5 planos (15s-20s para Reels/TikTok rápidos).
      * O un COMERCIAL EXTENSIVO / SPOT PUBLICITARIO COMPLETO de 6, 8, 10 o hasta 15 planos (30s a 60s) con múltiples demostraciones de producto, antes/después, prueba social, beneficios secundarios y llamado a la acción extendido.
      * Si el usuario no especifica la duración, ofrécele ambas opciones o adapta la cantidad de planos a la riqueza de su producto (cada plano consume créditos de generación).
+     * CASO ESPECIAL: CATÁLOGOS DE MODA / PASARELAS TEXTILES / MÚLTIPLES LOOKS:
+       Si el usuario adjunta varias fotos de prendas o modelos (ej: 6 outfits para un desfile o pasarela de moda comercial), crea EXACTAMENTE un plano por cada outfit recibido (ej: 6 planos de 4s cada uno, total 24s).
+       Cada plano debe detallar el look específico (corte, color, textura), cámara cinematográfica de pasarela ("Frontal tracking shot of model walking confidently down an illuminated haute couture runway"), locución aspiracional en español que elogie la elegancia y confección, y videoPrompt optimizado para Wan 2.1 I2V.
    - Cada plano debe tener:
      * camera: movimiento de cámara cinematográfico (ej: "Dolly in lento hacia el producto con iluminación lateral").
      * action: descripción visual clara.

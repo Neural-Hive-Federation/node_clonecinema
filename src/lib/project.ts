@@ -72,6 +72,12 @@ export function applyPlan(
     };
   });
 
+  // Preservar props de productos/referencias subidas por el usuario
+  const existingUserProps = (base.props || []).filter(
+    (p) => p.name?.startsWith("Producto Foto") || p.referenceImage
+  );
+  const planProps = (plan.props || []).map((p) => ({ ...p, id: uid("prp") }));
+
   return {
     ...base,
     title: plan.title || base.title,
@@ -86,7 +92,7 @@ export function applyPlan(
     shots,
     characters: (plan.characters || []).map((c) => ({ ...c, id: uid("chr") })),
     locations: (plan.locations || []).map((l) => ({ ...l, id: uid("loc") })),
-    props: (plan.props || []).map((p) => ({ ...p, id: uid("prp") })),
+    props: [...existingUserProps, ...planProps],
     audio: { ...base.audio, ...(plan.audio || {}) },
     publish: plan.publish || base.publish,
     updatedAt: new Date().toISOString(),

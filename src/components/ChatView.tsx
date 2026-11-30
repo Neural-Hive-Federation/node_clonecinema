@@ -4,6 +4,7 @@ import {
   Bot,
   ExternalLink,
   Eye,
+  FileText,
   Film,
   Heart,
   ImagePlus,
@@ -260,6 +261,20 @@ export function ChatView({
         };
         if (res.plan) {
           next = applyPlan(next, res.plan);
+          if (sentAttachments && sentAttachments.length > 0) {
+            const imageAttachments = sentAttachments.filter((a) => a.startsWith("data:image/"));
+            if (imageAttachments.length > 0) {
+              next.shots = next.shots.map((shot, idx) => {
+                if (imageAttachments[idx] && !shot.imageUrl) {
+                  return {
+                    ...shot,
+                    imageUrl: imageAttachments[idx],
+                  };
+                }
+                return shot;
+              });
+            }
+          }
           setJustApplied(true);
         }
         onChange(next);
@@ -271,14 +286,58 @@ export function ChatView({
     }
   }
 
-  function handleFile(file?: File) {
-    if (!file) return;
-    if (!file.type.startsWith("image/")) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setAttachments((prev) => [...prev, String(reader.result)].slice(0, 2));
-    };
-    reader.readAsDataURL(file);
+  function handleFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const filesArray = Array.from(fileList);
+
+    filesArray.forEach((file) => {
+      if (file.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result) {
+            setAttachments((prev) => {
+              if (prev.length >= 12) return prev;
+              return [...prev, String(reader.result)];
+            });
+          }
+        };
+        reader.readAsDataURL(file);
+      } else if (
+        file.name.endsWith(".txt") ||
+        file.name.endsWith(".md") ||
+        file.name.endsWith(".csv")
+      ) {
+        // Documentos de texto / especificaciones / briefs
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result) {
+            const textContent = String(reader.result);
+            setInput((prev) =>
+              prev
+                ? `${prev}\n\n[📄 ${file.name}]:\n${textContent}`
+                : `[📄 ${file.name}]:\n${textContent}`
+            );
+          }
+        };
+        reader.readAsText(file);
+      } else {
+        // Otros formatos (PDF, Word, etc.) se leen como DataURL para referencia y persistencia
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result) {
+            setAttachments((prev) => {
+              if (prev.length >= 12) return prev;
+              return [...prev, String(reader.result)];
+            });
+          }
+        };
+        reader.readAsDataURL(file);
+      }
+    });
+
+    if (fileRef.current) {
+      fileRef.current.value = "";
+    }
   }
 
   const hasPlan = project.shots.length > 0;
@@ -447,22 +506,50 @@ export function ChatView({
           )}
 
           {attachments.length > 0 && (
-            <div className="mb-2 flex gap-2">
-              {attachments.map((a, i) => (
-                <div key={i} className="relative">
-                  <img
-                    src={a}
-                    alt="referencia"
-                    className="h-14 w-14 rounded-lg border border-zinc-700 object-cover"
-                  />
-                  <button
-                    onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
-                    className="absolute -right-1.5 -top-1.5 rounded-full bg-zinc-900 p-0.5 text-zinc-400 ring-1 ring-zinc-700 hover:text-white"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              ))}
+            <div className="mb-2">
+              <div className="flex items-center justify-between px-1 mb-1.5 text-[11px] text-zinc-400">
+                <span className="font-semibold text-signal flex items-center gap-1">
+                  📸 {attachments.length} archivo(s) de referencia listo(s)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAttachments([])}
+                  className="text-zinc-500 hover:text-red-400 transition text-[10.5px]"
+                >
+                  Limpiar todos
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto p-1.5 rounded-xl border border-zinc-800 bg-zinc-950/60">
+                {attachments.map((a, i) => (
+                  <div key={i} className="relative group shrink-0">
+                    {a.startsWith("data:image/") ? (
+                      <img
+                        src={a}
+                        alt={`referencia ${i + 1}`}
+                        className="h-16 w-16 rounded-xl border border-zinc-700/80 object-cover shadow-sm transition group-hover:border-signal/50"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-20 flex-col items-center justify-center rounded-xl border border-zinc-700/80 bg-zinc-900/80 p-1 text-center">
+                        <FileText size={16} className="text-signal mb-1" />
+                        <span className="text-[9.5px] text-zinc-300 font-medium truncate max-w-full">
+                          Doc #{i + 1}
+                        </span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                      className="absolute -right-1.5 -top-1.5 rounded-full bg-zinc-900 p-1 text-zinc-400 ring-1 ring-zinc-700 hover:text-white hover:bg-red-600 transition"
+                      title="Eliminar de la lista"
+                    >
+                      <X size={10} />
+                    </button>
+                    <span className="absolute bottom-1 left-1 rounded bg-black/75 px-1 py-0.5 text-[8.5px] font-bold text-zinc-300">
+                      #{i + 1}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -487,18 +574,20 @@ export function ChatView({
             <div className="flex items-center justify-between px-1 pt-1">
               <div className="flex items-center gap-1">
                 <button
+                  type="button"
                   onClick={() => fileRef.current?.click()}
                   className="rounded-lg p-2 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                  title="Adjuntar referencia visual"
+                  title="Adjuntar imágenes o documentos (selección múltiple)"
                 >
                   <ImagePlus size={16} />
                 </button>
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*"
+                  multiple
+                  accept="image/*,.pdf,.md,.txt,.doc,.docx,.csv,.xlsx"
                   className="hidden"
-                  onChange={(e) => handleFile(e.target.files?.[0])}
+                  onChange={(e) => handleFiles(e.target.files)}
                 />
                 {detectedUrl && (
                   <div className="flex items-center gap-1.5">
