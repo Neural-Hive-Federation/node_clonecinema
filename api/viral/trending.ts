@@ -414,19 +414,83 @@ const defaultScoutData: any = {
   "scanned_at": "Fénix Social Scout (Hace instantes) · Sesión Wily"
 };
 
-export default function handler(req: any, res: any) {
+import { createClient } from "@supabase/supabase-js";
+
+function getSupabase() {
+  if (typeof (globalThis as any).WebSocket === "undefined") {
+    (globalThis as any).WebSocket = class {};
+  }
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    "";
+  if (!url || !key) return null;
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+export default async function handler(req: any, res: any) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
   if (req.method === "OPTIONS") return res.status(200).end();
 
+  const supabase = getSupabase();
+
   if (req.method === "POST") {
     const { id, status } = req.body || {};
     if (id && status) {
+      if (supabase) {
+        try {
+          await supabase.from("scout_winners").update({ status }).eq("id", id);
+        } catch {}
+      }
       const found = defaultScoutData.winners.find((w: any) => w.id === id);
       if (found) found.status = status;
       return res.status(200).json({ success: true, winner: found || { id, status } });
+    }
+  }
+
+  // 1. Intentar obtener datos vivos de la tabla scout_winners en Supabase
+  if (supabase) {
+    try {
+      const { data: dbWinners, error } = await supabase
+        .from("scout_winners")
+        .select("*")
+        .order("viral_score", { ascending: false });
+
+      if (!error && Array.isArray(dbWinners) && dbWinners.length > 0) {
+        const telemetry = {
+          ...defaultScoutData.telemetry,
+          totalTracked: dbWinners.length,
+          explodingCount: dbWinners.filter((w: any) => w.analytics?.stage?.label === "Explosión").length || dbWinners.length,
+        };
+        return res.status(200).json({
+          winners: dbWinners,
+          telemetry,
+          scanned_at: "Supabase Live Scout Hub · Sincronizado en Tiempo Real",
+        });
+      }
+
+      // 2. Si no hay registros en la tabla, intentar leer el archivo de radar de Supabase Storage
+      const { data: storageData } = await supabase.storage
+        .from("videos")
+        .download("scout_winners.json");
+
+      if (storageData) {
+        const text = await storageData.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.winners && parsed.winners.length > 0) {
+          return res.status(200).json(parsed);
+        }
+      }
+    } catch (err) {
+      console.warn("Fallo lectura Supabase scout_winners, usando radar local:", err);
     }
   }
 
