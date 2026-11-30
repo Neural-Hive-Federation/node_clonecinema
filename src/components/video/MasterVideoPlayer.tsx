@@ -295,12 +295,12 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
         setExportProgress(i);
       }
 
-      // Descargar el video master completo unificado (todos los 19 planos ensamblados)
+      // Descargar el video master completo unificado (todos los 19 planos ensamblados con subtítulos)
       const targetMasterVideo =
         project.masterVideoUrl ||
         (project as any).publish?.masterVideoUrl ||
         (project.id === "prj-7tegh8l"
-          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_final.mp4"
+          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4"
           : project.id === "prj-radar-social"
           ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
           : null);
@@ -396,7 +396,7 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
               }`}
             >
               <Film size={13} />
-              {playMasterVideo ? "🎬 Película Master (57s)" : "🎞️ Modo Timeline"}
+              {playMasterVideo ? `🎬 Película Master (~${Math.round(totalDuration || 77)}s)` : "🎞️ Modo Timeline"}
             </button>
           )}
 
@@ -429,7 +429,7 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
             className="flex items-center gap-1.5 rounded-lg bg-signal px-3 py-1.5 text-xs font-semibold text-black transition-all hover:bg-emerald-400 disabled:opacity-50"
           >
             <Download size={13} />
-            {exporting ? `Exportando (${exportProgress}%)...` : masterVideoUrl ? "Descargar Video Master (57s)" : "Descargar Video Master"}
+            {exporting ? `Exportando (${exportProgress}%)...` : `Descargar Video Master (~${Math.round(totalDuration || 77)}s)`}
           </button>
         </div>
       </div>

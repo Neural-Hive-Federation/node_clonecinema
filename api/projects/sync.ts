@@ -42,7 +42,7 @@ function toDbRow(p: any) {
     audio: p.audio || {},
     publish: {
       ...(p.publish || {}),
-      masterVideoUrl: p.masterVideoUrl || p.publish?.masterVideoUrl || (p.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : undefined),
+      masterVideoUrl: p.masterVideoUrl || p.publish?.masterVideoUrl || (p.id === "prj-7tegh8l" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4" : p.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : undefined),
     },
     chat: p.chat || [],
     updated_at: new Date().toISOString(),
@@ -71,7 +71,7 @@ function fromDbRow(r: any) {
     props: r.props || [],
     audio: r.audio || {},
     publish: r.publish,
-    masterVideoUrl: r.publish?.masterVideoUrl || (r.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : null),
+    masterVideoUrl: r.publish?.masterVideoUrl || (r.id === "prj-7tegh8l" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4" : r.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : null),
     chat: r.chat || [],
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -113,26 +113,34 @@ export default async function handler(req: any, res: any) {
       const row = toDbRow(project);
 
       // SERIE X ELITE: Evitar que clientes frontend con estado desactualizado
-      // sobreescriban planos que ya fueron renderizados y guardados en DB por el backend/Kaggle
+      // sobreescriban planos o el masterVideoUrl que ya fueron renderizados y guardados en DB
       const { data: existing } = await supabase
         .from("projects")
-        .select("shots")
+        .select("shots, publish")
         .eq("id", project.id)
         .maybeSingle();
 
-      if (existing && Array.isArray(existing.shots)) {
-        row.shots = (row.shots || []).map((newShot: any) => {
-          const oldShot = existing.shots.find((os: any) => os.id === newShot.id || os.number === newShot.number);
-          if (oldShot && oldShot.videoUrl && !newShot.videoUrl) {
-            return {
-              ...newShot,
-              videoUrl: oldShot.videoUrl,
-              status: oldShot.status || "ready",
-              duration: oldShot.duration || newShot.duration || 4.06,
-            };
-          }
-          return newShot;
-        });
+      if (existing) {
+        if (Array.isArray(existing.shots)) {
+          row.shots = (row.shots || []).map((newShot: any) => {
+            const oldShot = existing.shots.find((os: any) => os.id === newShot.id || os.number === newShot.number);
+            if (oldShot && oldShot.videoUrl && !newShot.videoUrl) {
+              return {
+                ...newShot,
+                videoUrl: oldShot.videoUrl,
+                status: oldShot.status || "ready",
+                duration: oldShot.duration || newShot.duration || 4.06,
+              };
+            }
+            return newShot;
+          });
+        }
+        if (existing.publish?.masterVideoUrl && !row.publish?.masterVideoUrl) {
+          row.publish = {
+            ...(row.publish || {}),
+            masterVideoUrl: existing.publish.masterVideoUrl,
+          };
+        }
       }
 
       const { error } = await supabase
