@@ -1040,7 +1040,10 @@ TU METODOLOGÍA COMO DIRECTOR DE ANUNCIOS:
 
 2. GENERACIÓN DE PLAN CINEMATOGRÁFICO (PlanPayload):
    - Si el usuario te da suficiente información sobre su producto o pide explícitamente armar el anuncio/guion, genera una respuesta cálida y analítica Y ADEMÁS un objeto JSON "plan" completo.
-   - El anuncio debe dividirse en 3 a 5 planos cinematográficos (cada plano de 3 a 4 segundos, duración total 15-20s para formato vertical 9:16).
+   - ALCANCE Y CANTIDAD DE PLANOS FLEXIBLE:
+     * El usuario puede requerir un anuncio ágil de 3 a 5 planos (15s-20s para Reels/TikTok rápidos).
+     * O un COMERCIAL EXTENSIVO / SPOT PUBLICITARIO COMPLETO de 6, 8, 10 o hasta 15 planos (30s a 60s) con múltiples demostraciones de producto, antes/después, prueba social, beneficios secundarios y llamado a la acción extendido.
+     * Si el usuario no especifica la duración, ofrécele ambas opciones o adapta la cantidad de planos a la riqueza de su producto (cada plano consume créditos de generación).
    - Cada plano debe tener:
      * camera: movimiento de cámara cinematográfico (ej: "Dolly in lento hacia el producto con iluminación lateral").
      * action: descripción visual clara.

@@ -166,8 +166,25 @@ export function ChatView({
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       attachments: sentAttachments,
     };
+
+    // Guardar las fotos del producto de forma persistente en los props del proyecto (para Supabase)
+    const newProps = [...(project.props || [])];
+    if (sentAttachments && sentAttachments.length > 0) {
+      sentAttachments.forEach((img) => {
+        newProps.push({
+          id: uid("prop-prod"),
+          name: `Producto Foto ${newProps.length + 1}`,
+          category: "Producto Héroe",
+          description: "Foto de referencia del producto subida por el usuario para el anuncio",
+          color: "#eab308",
+          referenceImage: img,
+        });
+      });
+    }
+
     const withUser: Project = {
       ...project,
+      props: newProps,
       chat: [...project.chat, userMsg],
       updatedAt: new Date().toISOString(),
     };
