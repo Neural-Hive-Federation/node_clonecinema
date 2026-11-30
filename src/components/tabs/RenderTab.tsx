@@ -242,30 +242,64 @@ export function RenderTab({
           ? `Tramo ${segNum}/${totalSegments} (${((segNum - 1) * 2.1).toFixed(1)}s - ${(segNum * 2.1).toFixed(1)}s)`
           : "Clip (2.1s)";
 
-      if (onProgress) {
-        onProgress(`${progressLabel}: Enviando a Wan 2.2...`);
-      }
+      let statusRes: any = null;
+      let attempt = 0;
+      const maxAttempts = 2; // Intento inicial + 1 auto-reintento del Watchdog si Kaggle duerme la cola
 
-      const res = await startVideo(segmentPrompt, project.format, currentInputImage, 2);
-      const tracked = res.jobId || res.operationName;
-      if (!tracked) throw new Error(res.error || "No se pudo iniciar el render del tramo.");
+      while (attempt < maxAttempts) {
+        attempt++;
+        if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
 
-      updateShot(shot.id, { operationName: tracked, status: "rendering" });
-
-      if (onProgress) {
-        onProgress(`${progressLabel}: GPU activa procesando tramo...`);
-      }
-
-      const statusRes = await waitForJobFull(
-        tracked,
-        "video",
-        signal,
-        (statusText) => {
-          if (onProgress) {
-            onProgress(`${progressLabel}: ${statusText}`);
-          }
+        if (onProgress) {
+          onProgress(
+            attempt > 1
+              ? `${progressLabel}: Cola de GPU atascada. Watchdog relanzando tramo limpiamente (intento ${attempt})...`
+              : `${progressLabel}: Enviando a Wan 2.2 en Kaggle...`
+          );
         }
-      );
+
+        const res = await startVideo(segmentPrompt, project.format, currentInputImage, 2);
+        const tracked = res.jobId || res.operationName;
+        if (!tracked) throw new Error(res.error || "No se pudo iniciar el render del tramo.");
+
+        updateShot(shot.id, { operationName: tracked, status: "rendering" });
+
+        if (onProgress) {
+          onProgress(`${progressLabel}: GPU activa procesando tramo...`);
+        }
+
+        try {
+          statusRes = await waitForJobFull(
+            tracked,
+            "video",
+            signal,
+            (statusText) => {
+              if (onProgress) {
+                onProgress(`${progressLabel}: ${statusText}`);
+              }
+            }
+          );
+
+          if (statusRes.done && statusRes.videoUrl) {
+            break;
+          } else if (statusRes.error) {
+            throw new Error(statusRes.error);
+          }
+        } catch (jobErr: any) {
+          const isQueueTimeout =
+            /tiempo m[áa]ximo de cola|cola congelada|kaggle est[áa] saturado|watchdog|sesi[óo]n inalcanzable/i.test(
+              jobErr?.message || ""
+            );
+          if (isQueueTimeout && attempt < maxAttempts && !signal?.aborted) {
+            console.warn(`[Video Watchdog] Reintento automático de tramo ${segNum} tras estancamiento en Kaggle:`, jobErr.message);
+            try {
+              await cancelVideoJob(tracked);
+            } catch {}
+            continue;
+          }
+          throw jobErr;
+        }
+      }
 
       if (statusRes.done && statusRes.videoUrl) {
         segments.push(statusRes.videoUrl);

@@ -223,10 +223,10 @@ export default async function handler(req: any, res: any) {
 
       const tunnelUrl = gw?.input_url?.trim().replace(/\/+$/, "");
 
-      // Si pasaron más de 35 minutos o el túnel está offline por más de 10 minutos, auto-fallar el zombie
+      // Si pasaron más de 30 minutos o el túnel está offline por más de 4 minutos, auto-fallar el zombie
       if (!tunnelUrl || gw?.status === "offline") {
-        if (jobAgeMs > 10 * 60 * 1000) {
-          const timeoutMsg = "El servidor GPU se desconectó antes de completar la tarea.";
+        if (jobAgeMs > 4 * 60 * 1000) {
+          const timeoutMsg = "Kaggle Watchdog: El servidor GPU Wan 2.2 se desconectó antes de completar la tarea.";
           await supabase
             .from("ai_jobs")
             .update({ status: "error", error: timeoutMsg, updated_at: new Date().toISOString() })
@@ -242,8 +242,8 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      if (jobAgeMs > 35 * 60 * 1000) {
-        const timeoutMsg = "La tarea se excedió del tiempo límite en GPU (35 min).";
+      if (jobAgeMs > 30 * 60 * 1000) {
+        const timeoutMsg = "Kaggle Watchdog: La tarea de video se excedió del tiempo límite en GPU (30 min).";
         await supabase
           .from("ai_jobs")
           .update({ status: "error", error: timeoutMsg, updated_at: new Date().toISOString() })
@@ -548,12 +548,19 @@ export default async function handler(req: any, res: any) {
           });
         }
 
+        const isVideo = job.kind === "video";
         const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
 
+        // Constantes del Watchdog Universal para cualquier cuaderno de Kaggle
+        const QUEUE_LIMIT_MS = isVideo ? 12 * 60 * 1000 : 2.5 * 60 * 1000; // 12 min video, 2.5 min imagen
+        const RUN_LIMIT_MS = isVideo ? 30 * 60 * 1000 : 4 * 60 * 1000;    // 30 min video, 4 min imagen
+
         if (kStatus === "QUEUED") {
-          // Image Watchdog: si una imagen lleva más de 3 minutos en cola, Kaggle se quedó atascado
-          if (job.kind === "image" && jobAgeMs > 3 * 60 * 1000) {
-            const queueTimeoutMsg = "Tiempo máximo de cola en Kaggle excedido (>3 min). Cola congelada por el servidor.";
+          if (jobAgeMs > QUEUE_LIMIT_MS) {
+            const queueTimeoutMsg = isVideo
+              ? `Kaggle Watchdog: Tiempo máximo de cola excedido (${Math.round(QUEUE_LIMIT_MS / 60000)} min sin GPU). Kaggle olvidó o congeló la sesión de video.`
+              : `Kaggle Watchdog: Tiempo máximo de cola excedido (${Math.round(QUEUE_LIMIT_MS / 60000)} min sin GPU). Kaggle congeló la sesión de imagen.`;
+
             await supabase
               .from("ai_jobs")
               .update({
@@ -578,13 +585,16 @@ export default async function handler(req: any, res: any) {
             status: "queued",
             isQueued: true,
             done: false,
-            message: "Nuestros servidores actualmente están ocupados. Puedes esperar o cancelar el proceso para intentarlo más tarde.",
+            message: `En cola de espera en Kaggle (${Math.round(jobAgeMs / 1000)}s transcurridos). El Watchdog supervisa la GPU.`,
           });
         }
 
-        // Image Watchdog en ejecución: una imagen tarda 15-30s. Si pasa de 4.5 minutos ejecutando, se aborta por seguridad
-        if (job.kind === "image" && jobAgeMs > 4.5 * 60 * 1000) {
-          const runTimeoutMsg = "La generación de imagen superó el tiempo máximo de ejecución en GPU (>4.5 min).";
+        // Watchdog en ejecución para cualquier cuaderno:
+        if (jobAgeMs > RUN_LIMIT_MS) {
+          const runTimeoutMsg = isVideo
+            ? `Kaggle Watchdog: Tiempo de GPU excedido (${Math.round(RUN_LIMIT_MS / 60000)} min). La sesión de renderizado se congeló en Kaggle.`
+            : `Kaggle Watchdog: Tiempo de GPU excedido (${Math.round(RUN_LIMIT_MS / 60000)} min). La generación de imagen se congeló.`;
+
           await supabase
             .from("ai_jobs")
             .update({
@@ -612,6 +622,27 @@ export default async function handler(req: any, res: any) {
         });
       } catch (kErr: any) {
         console.warn("[Kaggle check error]:", kErr?.message || kErr);
+
+        if (jobAgeMs > QUEUE_LIMIT_MS) {
+          const unreachableMsg = `Kaggle Watchdog: Sesión inalcanzable tras ${Math.round(jobAgeMs / 60000)} min en Kaggle (${kErr?.message || "Sin respuesta"}).`;
+          await supabase
+            .from("ai_jobs")
+            .update({
+              status: "error",
+              error: unreachableMsg,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", job.id);
+
+          return res.status(200).json({
+            success: false,
+            jobId: job.id,
+            status: "error",
+            done: true,
+            error: unreachableMsg,
+          });
+        }
+
         return res.status(200).json({
           success: true,
           jobId: job.id,

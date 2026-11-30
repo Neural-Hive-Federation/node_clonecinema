@@ -142,10 +142,10 @@ interface JobStatus {
 }
 
 const POLL_MS = 3000;
-const MAX_QUEUE_IMAGE_MS = 2.5 * 60 * 1000; // Watchdog: 2.5 minutos de cola máxima para imágenes
-const MAX_QUEUE_VIDEO_MS = 40 * 60 * 1000; // Hasta 40 minutos tolerando cola de espera de GPU en Kaggle para Wan 2.2
-const MAX_RUNNING_IMAGE_MS = 3 * 60 * 1000; // 3 minutos para generación de imágenes (en GPU toma 15-30s)
-const MAX_RUNNING_VIDEO_MS = 35 * 60 * 1000; // Hasta 35 minutos para renderizado de video Wan 2.1 I2V (cada clip toma ~18-20 min)
+const MAX_QUEUE_IMAGE_MS = 2.5 * 60 * 1000; // Watchdog: 2.5 minutos de cola máxima para imágenes en Kaggle
+const MAX_QUEUE_VIDEO_MS = 12 * 60 * 1000; // Watchdog: 12 minutos de cola máxima para vídeo en Kaggle (evita sesiones olvidadas)
+const MAX_RUNNING_IMAGE_MS = 3.5 * 60 * 1000; // Watchdog: 3.5 minutos de ejecución máxima para imágenes
+const MAX_RUNNING_VIDEO_MS = 30 * 60 * 1000; // Watchdog: 30 minutos de ejecución máxima para vídeo Wan 2.2
 
 export async function waitForJobFull(
   jobId: string,
