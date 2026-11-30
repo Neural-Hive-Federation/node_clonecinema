@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import fs from "fs";
 import path from "path";
+import sharp from "sharp";
 
 export const config = {
   maxDuration: 60,
@@ -85,6 +86,45 @@ function getSupabaseAdmin() {
   });
 }
 
+async function uploadBase64ToStorage(supabase: any, base64Str: string, shotId: string): Promise<string> {
+  if (!base64Str || typeof base64Str !== "string" || !base64Str.startsWith("data:image/")) {
+    return base64Str || "";
+  }
+  try {
+    const commaIdx = base64Str.indexOf(",");
+    const rawData = commaIdx >= 0 ? base64Str.slice(commaIdx + 1) : base64Str;
+    const inputBuf = Buffer.from(rawData, "base64");
+
+    const compressedBuf = await sharp(inputBuf)
+      .resize(1024, 1024, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+
+    const fileName = `shot_${shotId}_${Date.now()}.jpg`;
+    const { error: upErr } = await supabase.storage.from("keyframes").upload(fileName, compressedBuf, {
+      contentType: "image/jpeg",
+      upsert: true,
+    });
+
+    if (!upErr) {
+      const { data } = supabase.storage.from("keyframes").getPublicUrl(fileName);
+      if (data?.publicUrl) return data.publicUrl;
+    } else {
+      const { error: err2 } = await supabase.storage.from("wan_inputs").upload(fileName, compressedBuf, {
+        contentType: "image/jpeg",
+        upsert: true,
+      });
+      if (!err2) {
+        const { data } = supabase.storage.from("wan_inputs").getPublicUrl(fileName);
+        if (data?.publicUrl) return data.publicUrl;
+      }
+    }
+  } catch (err: any) {
+    console.warn(`[uploadBase64ToStorage shot ${shotId}]:`, err?.message);
+  }
+  return base64Str;
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -126,24 +166,46 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // 2. Construir el Payload Dinámico de Frame Chaining (Micro-Storyboards)
-    const batchId = `wan_batch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const batchShots = selectedShots.map((s: any) => {
-      const basePrompt = (s.videoPrompt || "").trim() || "Cinematic motion";
-      const p1 = `${basePrompt}, opening dynamic movement, cinematic camera push, natural momentum, high temporal coherence`;
-      const p2 = `${basePrompt}, resolving motion into steady composition, smooth deceleration, cinematic finish, phase 2`;
+    // 2. Procesar imágenes: subir Base64 a Supabase Storage para evitar exceder el límite de 1MB de Kaggle
+    let projectShotsModified = false;
+    const batchShots = await Promise.all(
+      selectedShots.map(async (s: any) => {
+        let finalImageUrl = (s.imageUrl || "").trim();
+        if (finalImageUrl.startsWith("data:image/")) {
+          const publicUrl = await uploadBase64ToStorage(supabase, finalImageUrl, s.id);
+          if (publicUrl && publicUrl.startsWith("http")) {
+            finalImageUrl = publicUrl;
+            s.imageUrl = publicUrl;
+            projectShotsModified = true;
+          }
+        }
 
-      return {
-        shot_id: s.id,
-        shot_number: s.number,
-        title: s.title || `Plano ${s.number}`,
-        image_url: s.imageUrl || "",
-        chain_prompts: [p1, p2],
-        steps: Number(steps) || 20,
-        fps: Number(fps) || 16,
-        target_duration_sec: 4.06,
-      };
-    });
+        const basePrompt = (s.videoPrompt || "").trim() || "Cinematic motion";
+        const p1 = `${basePrompt}, opening dynamic movement, cinematic camera push, natural momentum, high temporal coherence`;
+        const p2 = `${basePrompt}, resolving motion into steady composition, smooth deceleration, cinematic finish, phase 2`;
+
+        return {
+          shot_id: s.id,
+          shot_number: s.number,
+          title: s.title || `Plano ${s.number}`,
+          image_url: finalImageUrl,
+          chain_prompts: [p1, p2],
+          steps: Number(steps) || 20,
+          fps: Number(fps) || 16,
+          target_duration_sec: 4.06,
+        };
+      })
+    );
+
+    // Si reemplazamos Base64 por URLs ligeras de Supabase, persistir en la base de datos
+    if (projectShotsModified) {
+      await supabase
+        .from("projects")
+        .update({ shots: allShots, updated_at: new Date().toISOString() })
+        .eq("id", projectId);
+    }
+
+    const batchId = `wan_batch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     const dynamicPayload = {
       batch_id: batchId,
@@ -178,7 +240,11 @@ export default async function handler(req: any, res: any) {
     const username = process.env.KAGGLE_USERNAME || "wilycol";
     const slug = `${username}/clonecinema-wan-i2v`;
 
-    console.log(`[Batch Video Dispatch] Despachando lote ${batchId} (${batchShots.length} planos) a ${slug}...`);
+    console.log(`[Batch Video Dispatch] Despachando lote ${batchId} (${batchShots.length} planos) a ${slug}. Tamaño script: ${(scriptContent.length / 1024).toFixed(1)} KB...`);
+    if (scriptContent.length > 950000) {
+      throw new Error(`El tamaño del script (${(scriptContent.length / 1024 / 1024).toFixed(2)} MB) excede el límite de 1MB de Kaggle. Asegúrate de que las imágenes se hayan subido a Supabase.`);
+    }
+
     const { versionNumber } = await pushKaggleScript({
       slug,
       title: "CloneCinema Wan I2V",
@@ -224,6 +290,7 @@ export default async function handler(req: any, res: any) {
       totalShots: batchShots.length,
       kernelVersion: versionNumber,
       payload: dynamicPayload,
+      shots: updatedShots,
     });
   } catch (err: any) {
     console.error("[generate/batch Fatal Error]:", err);
