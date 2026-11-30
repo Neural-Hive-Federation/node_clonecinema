@@ -346,6 +346,12 @@ export default async function handler(req: any, res: any) {
       const [refPart, verPart] = (job.kernel_ref || "").split("@");
       const kernelSlug = refPart ? refPart.split("/").pop()! : "clonecinema-flux-image";
       const versionNumber = verPart ? parseInt(verPart, 10) : undefined;
+      const isVideo = job.kind === "video";
+      const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
+
+      // Constantes del Watchdog Universal para cualquier cuaderno de Kaggle
+      const QUEUE_LIMIT_MS = isVideo ? 12 * 60 * 1000 : 2.5 * 60 * 1000; // 12 min video, 2.5 min imagen
+      const RUN_LIMIT_MS = isVideo ? 30 * 60 * 1000 : 4 * 60 * 1000;    // 30 min video, 4 min imagen
 
       try {
         const kStatus = await getKaggleKernelStatus({ userName, kernelSlug, versionNumber });
@@ -356,7 +362,6 @@ export default async function handler(req: any, res: any) {
           // Si versionNumber está fijado, el resultado pertenece a esta sesión exacta.
           // Si no está fijado (jobs legacy), validamos con result.json
           const resultFile = output.files?.find((f) => f.fileName === "result.json");
-          const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
 
           if (!versionNumber && resultFile && resultFile.url) {
             try {
@@ -547,13 +552,6 @@ export default async function handler(req: any, res: any) {
             error: `El cuaderno de Kaggle finalizó con estado: ${kStatus}`,
           });
         }
-
-        const isVideo = job.kind === "video";
-        const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
-
-        // Constantes del Watchdog Universal para cualquier cuaderno de Kaggle
-        const QUEUE_LIMIT_MS = isVideo ? 12 * 60 * 1000 : 2.5 * 60 * 1000; // 12 min video, 2.5 min imagen
-        const RUN_LIMIT_MS = isVideo ? 30 * 60 * 1000 : 4 * 60 * 1000;    // 30 min video, 4 min imagen
 
         if (kStatus === "QUEUED") {
           if (jobAgeMs > QUEUE_LIMIT_MS) {
