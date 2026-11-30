@@ -1,5 +1,4 @@
 import { GoogleGenAI } from "@google/genai";
-import type { PlanPayload } from "../../src/types";
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey =
