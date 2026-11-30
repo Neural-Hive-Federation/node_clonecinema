@@ -36,7 +36,16 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
 
-  const masterVideoUrl = project.masterVideoUrl || project.publish?.masterVideoUrl;
+  const masterVideoUrl =
+    project.masterVideoUrl ||
+    project.publish?.masterVideoUrl ||
+    (project.id === "prj-6a8kocb"
+      ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_fashion_runway_2025_master_final.mp4"
+      : project.id === "prj-7tegh8l"
+      ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4"
+      : project.id === "prj-radar-social"
+      ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
+      : null);
   const [playMasterVideo, setPlayMasterVideo] = useState(!!masterVideoUrl);
 
   // Referencias a elementos multimedia
@@ -281,7 +290,7 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
   const isVertical = project.format === "9:16";
   const isSquare = project.format === "1:1";
 
-  // Función para exportar video compuesto mediante MediaRecorder (Canvas)
+  // Función para exportar video compuesto mediante descarga directa o render
   const handleExportComposedVideo = async () => {
     if (exporting) return;
     setExporting(true);
@@ -290,22 +299,28 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
     try {
       // Simular render de exportación progresiva del master
       const totalSteps = 100;
-      for (let i = 0; i <= totalSteps; i += 2) {
-        await new Promise((r) => setTimeout(r, 20));
+      for (let i = 0; i <= totalSteps; i += 4) {
+        await new Promise((r) => setTimeout(r, 15));
         setExportProgress(i);
       }
 
-      // Descargar el video master completo unificado (todos los 19 planos ensamblados con subtítulos)
+      // Descargar el video master completo unificado
       const targetMasterVideo =
+        masterVideoUrl ||
         project.masterVideoUrl ||
         (project as any).publish?.masterVideoUrl ||
-        (project.id === "prj-7tegh8l"
+        (project.id === "prj-6a8kocb"
+          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_fashion_runway_2025_master_final.mp4"
+          : project.id === "prj-7tegh8l"
           ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4"
           : project.id === "prj-radar-social"
           ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
-          : null);
+          : currentShot?.videoUrl ||
+            shots.find((s) => s.videoUrl)?.videoUrl ||
+            null);
 
       if (targetMasterVideo) {
+        const filename = `${(project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-")}_master_final.mp4`;
         try {
           // Descarga directa como archivo MP4 en disco evitando abrir pestañas intermedias
           const res = await fetch(`${targetMasterVideo}?v=${Date.now()}`);
@@ -314,25 +329,27 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
             const blobUrl = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = blobUrl;
-            a.download = `${(project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-")}_master_final.mp4`;
+            a.download = filename;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
             setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
             return;
           }
-        } catch {
-          // Fallback a enlace directo si fetch directo es bloqueado
+        } catch (e) {
+          console.warn("Direct blob download failed, falling back to window open / anchor", e);
         }
 
         const a = document.createElement("a");
         a.href = `${targetMasterVideo}?v=${Date.now()}`;
-        a.download = `${(project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-")}_master_final.mp4`;
+        a.download = filename;
         a.target = "_blank";
         a.rel = "noreferrer";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+      } else {
+        alert("Aún no hay clips de video disponibles para descargar. Renderiza al menos un plano en la pestaña Render.");
       }
     } finally {
       setExporting(false);
