@@ -1141,14 +1141,39 @@ Si decides generar el "plan", debe seguir esta estructura exacta:
       }
     }
 
-    const resAi = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [{ role: "user", parts }],
-      config: {
-        responseMimeType: "application/json",
-        temperature: 0.7,
-      },
-    });
+    const candidateModels = [
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.7-flash",
+      "gemini-flash-latest",
+    ];
+
+    let resAi: any = null;
+    let lastAiError: any = null;
+
+    for (const model of candidateModels) {
+      try {
+        resAi = await ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts }],
+          config: {
+            responseMimeType: "application/json",
+            temperature: 0.7,
+          },
+        });
+        if (resAi && resAi.text) {
+          break;
+        }
+      } catch (err: any) {
+        lastAiError = err;
+        console.warn(`[Director] Modelo ${model} no disponible (${err?.message || err}). Probando siguiente...`);
+      }
+    }
+
+    if (!resAi || !resAi.text) {
+      throw lastAiError || new Error("No se pudo obtener respuesta de ningún modelo de Gemini.");
+    }
 
     const outputText = resAi.text || "";
     try {
@@ -1170,7 +1195,6 @@ Si decides generar el "plan", debe seguir esta estructura exacta:
     return res.status(200).json({
       reply: "¡Hola! Estoy listo para estructurar tu anuncio comercial de alto impacto. Cuéntame un poco más: ¿Cuál es el nombre de tu producto o servicio, y cuál es el principal beneficio o transformación que ofreces a tus clientes?",
       mode: "local",
-      warning: err?.message || String(err),
     });
   }
 }
