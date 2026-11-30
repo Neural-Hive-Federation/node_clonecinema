@@ -142,8 +142,9 @@ interface JobStatus {
 }
 
 const POLL_MS = 3000;
-const MAX_QUEUE_MS = 40 * 60 * 1000; // Hasta 40 minutos tolerando cola de espera de GPU en Kaggle durante horas pico
-const MAX_RUNNING_IMAGE_MS = 15 * 60 * 1000; // 15 minutos para generación de imágenes
+const MAX_QUEUE_IMAGE_MS = 2.5 * 60 * 1000; // Watchdog: 2.5 minutos de cola máxima para imágenes
+const MAX_QUEUE_VIDEO_MS = 40 * 60 * 1000; // Hasta 40 minutos tolerando cola de espera de GPU en Kaggle para Wan 2.2
+const MAX_RUNNING_IMAGE_MS = 3 * 60 * 1000; // 3 minutos para generación de imágenes (en GPU toma 15-30s)
 const MAX_RUNNING_VIDEO_MS = 35 * 60 * 1000; // Hasta 35 minutos para renderizado de video Wan 2.1 I2V (cada clip toma ~18-20 min)
 
 export async function waitForJobFull(
@@ -155,6 +156,7 @@ export async function waitForJobFull(
   const started = Date.now();
   let runningStarted: number | null = null;
   let lastStatus = "";
+  const maxQueueLimit = kind === "video" ? MAX_QUEUE_VIDEO_MS : MAX_QUEUE_IMAGE_MS;
   const maxRunningLimit = kind === "video" ? MAX_RUNNING_VIDEO_MS : MAX_RUNNING_IMAGE_MS;
 
   while (true) {
@@ -181,8 +183,8 @@ export async function waitForJobFull(
         throw new Error(`La tarea se excedió del tiempo límite en GPU (${Math.round(maxRunningLimit / 60000)} min).`);
       }
     } else {
-      if (Date.now() - started > MAX_QUEUE_MS) {
-        throw new Error(`La tarea superó el tiempo máximo de cola (${Math.round(MAX_QUEUE_MS / 60000)} min). Kaggle está saturado.`);
+      if (Date.now() - started > maxQueueLimit) {
+        throw new Error(`La tarea superó el tiempo máximo de cola (${Math.round(maxQueueLimit / 60000)} min). Kaggle está saturado.`);
       }
     }
 
@@ -213,7 +215,8 @@ export async function generateImage(
   strength?: number,
   signal?: AbortSignal,
   onStatusUpdate?: (status: string) => void,
-  negativePrompt?: string
+  negativePrompt?: string,
+  autoRetry: boolean = true
 ): Promise<string> {
   if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
   const data = await post<{
@@ -224,7 +227,36 @@ export async function generateImage(
   }>("/api/generate/image", { prompt, aspectRatio, references, strength, negativePrompt });
 
   if (data.imageUrl) return data.imageUrl;
-  if (data.jobId) return waitForJob(data.jobId, "image", signal, onStatusUpdate);
+  if (data.jobId) {
+    try {
+      return await waitForJob(data.jobId, "image", signal, onStatusUpdate);
+    } catch (err: any) {
+      const isQueueTimeout =
+        /tiempo m[áa]ximo de cola|cola estancada|cola congelada|kaggle est[áa] saturado|watchdog/i.test(
+          err?.message || ""
+        );
+      if (autoRetry && isQueueTimeout && !signal?.aborted) {
+        if (onStatusUpdate) {
+          onStatusUpdate("Cola congelada detectada por Watchdog. Relanzando automáticamente sesión limpia...");
+        }
+        console.warn("[Watchdog Imagen] Relanzando tarea tras timeout de cola en Kaggle...");
+        try {
+          await cancelVideoJob(data.jobId);
+        } catch {}
+        return generateImage(
+          prompt,
+          aspectRatio,
+          references,
+          strength,
+          signal,
+          onStatusUpdate,
+          negativePrompt,
+          false
+        );
+      }
+      throw err;
+    }
+  }
   throw new Error(data.error || "Sin imagen");
 }
 
@@ -232,7 +264,10 @@ export async function generateImageVariations(
   prompt: string,
   aspectRatio: string = "1:1",
   count: number = 4,
-  negativePrompt?: string
+  negativePrompt?: string,
+  signal?: AbortSignal,
+  onStatusUpdate?: (status: string) => void,
+  autoRetry: boolean = true
 ): Promise<string[]> {
   const data = await post<{
     success: boolean;
@@ -247,11 +282,29 @@ export async function generateImageVariations(
   }
   if (data.imageUrl && count <= 1) return [data.imageUrl];
   if (data.jobId) {
-    const status = await waitForJobFull(data.jobId, "image");
-    if (Array.isArray(status.imageUrls) && status.imageUrls.length > 0) {
-      return status.imageUrls;
+    try {
+      const status = await waitForJobFull(data.jobId, "image", signal, onStatusUpdate);
+      if (Array.isArray(status.imageUrls) && status.imageUrls.length > 0) {
+        return status.imageUrls;
+      }
+      if (status.imageUrl) return [status.imageUrl];
+    } catch (err: any) {
+      const isQueueTimeout =
+        /tiempo m[áa]ximo de cola|cola estancada|cola congelada|kaggle est[áa] saturado|watchdog/i.test(
+          err?.message || ""
+        );
+      if (autoRetry && isQueueTimeout && !signal?.aborted) {
+        if (onStatusUpdate) {
+          onStatusUpdate("Cola congelada detectada por Watchdog. Relanzando casting...");
+        }
+        console.warn("[Watchdog Imagen] Relanzando variaciones tras timeout de cola en Kaggle...");
+        try {
+          await cancelVideoJob(data.jobId);
+        } catch {}
+        return generateImageVariations(prompt, aspectRatio, count, negativePrompt, signal, onStatusUpdate, false);
+      }
+      throw err;
     }
-    if (status.imageUrl) return [status.imageUrl];
   }
   throw new Error(data.error || "Sin imágenes generadas");
 }

@@ -39,6 +39,7 @@ export function CastTab({
     name: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const { openPaywall, refreshAccount } = useSession();
 
@@ -155,11 +156,23 @@ export function CastTab({
     if (busyChr) return;
     setBusyChr(character.id);
     setError(null);
+    setStatusNotice("Enviando solicitud de casting a Kaggle GPU...");
     try {
       const { prompt, negativePrompt } = getCharacterPrompts(character, project.style);
 
       // Se envían 4 solicitudes independientes en paralelo con el mismo prompt optimizado para Playground v2.5
-      const urls = await generateImageVariations(prompt, "1:1", 4, negativePrompt);
+      const urls = await generateImageVariations(
+        prompt,
+        "1:1",
+        4,
+        negativePrompt,
+        undefined,
+        (s) => {
+          if (s === "queued") setStatusNotice("En cola de espera en Kaggle (Watchdog activo: 2.5 min máx)...");
+          else if (s === "running") setStatusNotice("Kaggle generando 4 variaciones en GPU...");
+          else setStatusNotice(s);
+        }
+      );
       const chosenAvatar = urls[0] || character.avatarUrl;
 
       updateCharacter(character.id, {
@@ -181,6 +194,7 @@ export function CastTab({
       }
     } finally {
       setBusyChr(null);
+      setStatusNotice(null);
     }
   }
 
@@ -188,6 +202,7 @@ export function CastTab({
     if (busyLoc) return;
     setBusyLoc(location.id);
     setError(null);
+    setStatusNotice("Enviando solicitud de set a Kaggle GPU...");
     try {
       const prompt = synthesizeLocationPrompt(location, project.style);
       const negativePrompt = "people, human, person, woman, girl, model, face, body, crowd, futuristic, sci-fi, neon, glowing laser, 3d render, cartoon, deformed, low quality";
@@ -197,7 +212,11 @@ export function CastTab({
         undefined,
         undefined,
         undefined,
-        undefined,
+        (s) => {
+          if (s === "queued") setStatusNotice("En cola de espera en Kaggle (Watchdog activo: 2.5 min máx)...");
+          else if (s === "running") setStatusNotice("Kaggle procesando set en GPU Playground v2.5...");
+          else setStatusNotice(s);
+        },
         negativePrompt
       );
       updateLocation(location.id, { imageUrl });
@@ -210,6 +229,7 @@ export function CastTab({
       }
     } finally {
       setBusyLoc(null);
+      setStatusNotice(null);
     }
   }
 
@@ -217,9 +237,21 @@ export function CastTab({
     if (busyProp) return;
     setBusyProp(prop.id);
     setError(null);
+    setStatusNotice("Enviando solicitud de prop a Kaggle GPU...");
     try {
       const prompt = synthesizePropPrompt(prop, project.style);
-      const imageUrl = await generateImage(prompt, "1:1");
+      const imageUrl = await generateImage(
+        prompt,
+        "1:1",
+        undefined,
+        undefined,
+        undefined,
+        (s) => {
+          if (s === "queued") setStatusNotice("En cola de espera en Kaggle (Watchdog activo: 2.5 min máx)...");
+          else if (s === "running") setStatusNotice("Kaggle procesando prop en GPU Playground v2.5...");
+          else setStatusNotice(s);
+        }
+      );
       updateProp(prop.id, { imageUrl });
       void refreshAccount();
     } catch (err: any) {
@@ -230,6 +262,7 @@ export function CastTab({
       }
     } finally {
       setBusyProp(null);
+      setStatusNotice(null);
     }
   }
 
@@ -292,6 +325,12 @@ export function CastTab({
             >
               ✕
             </button>
+          </div>
+        )}
+        {statusNotice && (
+          <div className="rounded-lg border border-signal/40 bg-signal/10 p-3 text-xs text-signal flex items-center gap-2 animate-pulse">
+            <Spinner size={13} />
+            <span className="font-medium">{statusNotice}</span>
           </div>
         )}
         {/* 1. Protagonistas y Personajes */}

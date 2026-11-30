@@ -548,7 +548,30 @@ export default async function handler(req: any, res: any) {
           });
         }
 
+        const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
+
         if (kStatus === "QUEUED") {
+          // Image Watchdog: si una imagen lleva más de 3 minutos en cola, Kaggle se quedó atascado
+          if (job.kind === "image" && jobAgeMs > 3 * 60 * 1000) {
+            const queueTimeoutMsg = "Tiempo máximo de cola en Kaggle excedido (>3 min). Cola congelada por el servidor.";
+            await supabase
+              .from("ai_jobs")
+              .update({
+                status: "error",
+                error: queueTimeoutMsg,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", job.id);
+
+            return res.status(200).json({
+              success: false,
+              jobId: job.id,
+              status: "error",
+              done: true,
+              error: queueTimeoutMsg,
+            });
+          }
+
           return res.status(200).json({
             success: true,
             jobId: job.id,
@@ -556,6 +579,27 @@ export default async function handler(req: any, res: any) {
             isQueued: true,
             done: false,
             message: "Nuestros servidores actualmente están ocupados. Puedes esperar o cancelar el proceso para intentarlo más tarde.",
+          });
+        }
+
+        // Image Watchdog en ejecución: una imagen tarda 15-30s. Si pasa de 4.5 minutos ejecutando, se aborta por seguridad
+        if (job.kind === "image" && jobAgeMs > 4.5 * 60 * 1000) {
+          const runTimeoutMsg = "La generación de imagen superó el tiempo máximo de ejecución en GPU (>4.5 min).";
+          await supabase
+            .from("ai_jobs")
+            .update({
+              status: "error",
+              error: runTimeoutMsg,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", job.id);
+
+          return res.status(200).json({
+            success: false,
+            jobId: job.id,
+            status: "error",
+            done: true,
+            error: runTimeoutMsg,
           });
         }
 
