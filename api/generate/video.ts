@@ -375,8 +375,11 @@ SIZES = {
 }
 
 NEGATIVE_PROMPT = (
+    "dancing, fighting, martial arts, erratic motion, rapid jerky movements, violent gestures, "
+    "flailing arms, jumping, exaggerated swinging, deformed limbs, floating clothes, sudden pose changes, "
+    "twitching, unnatural morphing, chaotic motion, club dancing, kung fu, boxing, combat, "
     "Bright tones, overexposed, static, blurred details, subtitles, watermark, "
-    "worst quality, low quality, JPEG artifacts, deformed, disfigured, "
+    "worst quality, low quality, JPEG artifacts, deformed body, disfigured face, "
     "extra limbs, fused fingers, still picture, messy background"
 )
 
@@ -435,10 +438,12 @@ def main() -> None:
     else:
         raw_img = Image.new("RGB", (width, height), color=(20, 20, 25))
 
-    current_image = load_image(raw_img.resize((width, height), Image.Resampling.LANCZOS))
+    from PIL import ImageOps
+    current_image = load_image(ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.4)))
 
     master_frames = []
     clip_records = []
+    neg_prompt = PAYLOAD.get("negative_prompt") or NEGATIVE_PROMPT
 
     print(f"[clonecinema] Iniciando Frame Chaining de {len(chain_prompts)} clips consecutivos ({width}x{height}, {fps}fps)...")
 
@@ -451,11 +456,11 @@ def main() -> None:
         output = pipe(
             image=current_image,
             prompt=prompt,
-            negative_prompt=NEGATIVE_PROMPT,
+            negative_prompt=neg_prompt,
             height=height,
             width=width,
             num_frames=frames_per_clip,
-            guidance_scale=5.0,
+            guidance_scale=4.5,
         )
 
         clip_frames = output.frames[0]

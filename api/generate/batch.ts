@@ -191,15 +191,15 @@ export default async function handler(req: any, res: any) {
           const phase = i + 1;
           let mod = "";
           if (totalClips === 1) {
-            mod = "cinematic camera push, smooth natural motion, high temporal coherence";
+            mod = "smooth backward tracking camera, gentle forward catwalk stride, poised calm posture, natural fabric movement, steady eye-level shot";
           } else if (i === 0) {
-            mod = "opening dynamic movement, cinematic camera push, natural momentum, high temporal coherence";
+            mod = "smooth backward tracking camera, model walking forward with graceful steady steps, calm elegant posture, soft natural fabric motion";
           } else if (i === totalClips - 1) {
-            mod = `resolving motion into steady composition, smooth deceleration, cinematic finish, phase ${phase}`;
+            mod = `continuous graceful forward stride, smooth deceleration into poised elegant pause, steady eye-level camera, phase ${phase}`;
           } else if (phase === Math.ceil(totalClips / 2)) {
-            mod = `continued cinematic flow, seamless physical interaction, dynamic depth of field, phase ${phase}`;
+            mod = `steady elegant catwalk locomotion, calm confident runway gaze, fabric flowing with gentle natural physics, phase ${phase}`;
           } else {
-            mod = `seamless continuous action continuation, subtle motion evolution, smooth physics, phase ${phase}`;
+            mod = `continuous seamless catwalk walk forward, steady rhythmic footsteps, soft natural clothing physics, fluid body motion, phase ${phase}`;
           }
           chainPrompts.push(`${basePrompt}, ${mod}`);
         }
@@ -235,6 +235,8 @@ export default async function handler(req: any, res: any) {
       mode: "batch_shots",
       aspect_ratio: aspectRatio,
       fps: Number(fps) || 16,
+      negative_prompt:
+        "dancing, fighting, martial arts, erratic motion, rapid jerky movements, violent gestures, flailing arms, jumping, exaggerated swinging, deformed limbs, floating clothes, sudden pose changes, twitching, unnatural morphing, chaotic motion, club dancing, kung fu, boxing, combat, overexposed, static, blurred details, watermark, worst quality, low quality, deformed body, disfigured face, extra limbs, fused fingers",
       total_shots: batchShots.length,
       shots: batchShots,
     };

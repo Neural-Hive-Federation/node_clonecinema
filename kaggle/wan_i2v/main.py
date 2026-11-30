@@ -105,8 +105,11 @@ SIZES = {
 }
 
 NEGATIVE_PROMPT = (
+    "dancing, fighting, martial arts, erratic motion, rapid jerky movements, violent gestures, "
+    "flailing arms, jumping, exaggerated swinging, deformed limbs, floating clothes, sudden pose changes, "
+    "twitching, unnatural morphing, chaotic motion, club dancing, kung fu, boxing, combat, "
     "Bright tones, overexposed, static, blurred details, subtitles, watermark, "
-    "worst quality, low quality, JPEG artifacts, deformed, disfigured, "
+    "worst quality, low quality, JPEG artifacts, deformed body, disfigured face, "
     "extra limbs, fused fingers, still picture, messy background"
 )
 
@@ -235,11 +238,13 @@ def process_single_shot(pipe, shot_cfg: dict, width: int, height: int, fps: int)
     else:
         raw_img = Image.new("RGB", (width, height), color=(20, 20, 25))
 
-    current_image = load_image(raw_img.resize((width, height), Image.Resampling.LANCZOS))
+    from PIL import ImageOps
+    current_image = load_image(ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.4)))
 
     master_frames = []
     clip_records = []
     t_shot_start = time.time()
+    neg_prompt = shot_cfg.get("negative_prompt") or PAYLOAD.get("negative_prompt") or NEGATIVE_PROMPT
 
     for idx, prompt in enumerate(chain_prompts):
         clip_num = idx + 1
@@ -250,12 +255,12 @@ def process_single_shot(pipe, shot_cfg: dict, width: int, height: int, fps: int)
         output = pipe(
             image=current_image,
             prompt=prompt,
-            negative_prompt=NEGATIVE_PROMPT,
+            negative_prompt=neg_prompt,
             height=height,
             width=width,
             num_frames=frames_per_clip,
             num_inference_steps=num_steps,
-            guidance_scale=5.0,
+            guidance_scale=4.5,
         )
 
         clip_frames = output.frames[0]
