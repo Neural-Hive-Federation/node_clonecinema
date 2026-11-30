@@ -141,7 +141,8 @@ export default function App() {
               } else {
                 const localVideos = local.shots?.filter((s: any) => !!s.videoUrl).length || 0;
                 const remoteVideos = remote.shots?.filter((s: any) => !!s.videoUrl).length || 0;
-                if (remoteVideos >= localVideos) {
+                const localHasHeavyB64 = JSON.stringify(local).length > 300000;
+                if (remoteVideos >= localVideos || localHasHeavyB64) {
                   map.set(remote.id, {
                     ...local,
                     ...remote,
@@ -167,6 +168,7 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
       if (activeId) localStorage.setItem(ACTIVE_KEY, activeId);
+      setStorageFull(false);
     } catch {
       setStorageFull(true);
     }

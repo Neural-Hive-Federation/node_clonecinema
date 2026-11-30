@@ -21,6 +21,7 @@ import {
 import type { ChatMessage, Mode, Project, TrendingWinner } from "../types";
 import { analyzeLink, chat, updateTrendingStatus } from "../lib/api";
 import { applyPlan, uid } from "../lib/project";
+import { uploadImageFile } from "../lib/imageUpload";
 import { Spinner } from "./ui";
 import { TrendingViralPicker } from "./TrendingViralPicker";
 
@@ -341,16 +342,26 @@ export function ChatView({
 
     filesArray.forEach((file) => {
       if (file.type.startsWith("image/")) {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (reader.result) {
+        // Subir a Supabase Storage para evitar colapsar localStorage y Vercel (413)
+        uploadImageFile(file)
+          .then((pubUrl) => {
             setAttachments((prev) => {
               if (prev.length >= 12) return prev;
-              return [...prev, String(reader.result)];
+              return [...prev, pubUrl];
             });
-          }
-        };
-        reader.readAsDataURL(file);
+          })
+          .catch(() => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (reader.result) {
+                setAttachments((prev) => {
+                  if (prev.length >= 12) return prev;
+                  return [...prev, String(reader.result)];
+                });
+              }
+            };
+            reader.readAsDataURL(file);
+          });
       } else if (
         file.name.endsWith(".txt") ||
         file.name.endsWith(".md") ||
