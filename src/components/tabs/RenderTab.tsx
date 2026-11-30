@@ -219,12 +219,10 @@ export function RenderTab({
     signal?: AbortSignal,
     onProgress?: (text: string) => void
   ): Promise<{ videoUrl: string; segments: string[] }> {
-    const targetSeconds = shot.seconds || 3;
-    // Cada tramo óptimo de Wan 2.2 son 33 frames (~2.06s a 16fps)
-    // Si dura <= 2.5s -> 1 tramo (~2.1s)
-    // Si dura de 2.6s a 4.5s -> 2 tramos encadenados (~4.1s)
-    // Si dura > 4.5s -> 3 tramos encadenados (~6.2s)
-    const totalSegments = targetSeconds <= 2.5 ? 1 : targetSeconds <= 4.5 ? 2 : 3;
+    const targetSeconds = shot.seconds || 4;
+    // Fórmula inequívoca Wan: cada clip aporta ~2.1s (33 frames a 16fps)
+    // 8s -> 4 tramos, 10s -> 5 tramos, 6s -> 3 tramos, 4s -> 2 tramos, 2s -> 1 tramo
+    const totalSegments = Math.max(1, Math.min(8, Math.ceil((targetSeconds - 0.2) / 2.1)));
     const segments: string[] = [];
     let currentInputImage = shot.imageUrl;
 

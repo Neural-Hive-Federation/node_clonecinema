@@ -60,10 +60,11 @@ export function calculateChainedPlan(
   } = {}
 ): ChainedPlan {
   const fps = options.fps || 16;
-  const maxClips = options.maxClips || 6; // Máximo 12 segundos por plano
+  const maxClips = options.maxClips || 8; // Hasta 8 clips encadenados (16.8s)
 
-  // N = ceil((targetSeconds - 0.0625) / 2.0)
-  const rawClips = Math.ceil((Math.max(1.0, targetSeconds) - 0.0625) / 2.0);
+  // Fórmula inequívoca Wan: cada clip aporta ~2.1s (33 frames a 16fps)
+  // 8s -> 4 clips, 10s -> 5 clips, 6s -> 3 clips, 4s -> 2 clips, 2s -> 1 clip
+  const rawClips = Math.ceil((Math.max(1.0, targetSeconds) - 0.2) / 2.1);
   const totalClips = Math.max(1, Math.min(rawClips, maxClips));
 
   const totalFrames = 1 + 32 * totalClips;

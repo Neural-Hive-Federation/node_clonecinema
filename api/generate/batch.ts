@@ -181,18 +181,40 @@ export default async function handler(req: any, res: any) {
         }
 
         const basePrompt = (s.videoPrompt || "").trim() || "Cinematic motion";
-        const p1 = `${basePrompt}, opening dynamic movement, cinematic camera push, natural momentum, high temporal coherence`;
-        const p2 = `${basePrompt}, resolving motion into steady composition, smooth deceleration, cinematic finish, phase 2`;
+        const dur = Number(s.seconds || s.duration) || 4;
+        // Fórmula inequívoca Wan: cada clip aporta ~2.1s (33 frames a 16fps)
+        // 8s -> 4 clips, 10s -> 5 clips, 6s -> 3 clips, 4s -> 2 clips, 2s -> 1 clip
+        const totalClips = Math.max(1, Math.min(8, Math.ceil((dur - 0.2) / 2.1)));
+
+        const chainPrompts: string[] = [];
+        for (let i = 0; i < totalClips; i++) {
+          const phase = i + 1;
+          let mod = "";
+          if (totalClips === 1) {
+            mod = "cinematic camera push, smooth natural motion, high temporal coherence";
+          } else if (i === 0) {
+            mod = "opening dynamic movement, cinematic camera push, natural momentum, high temporal coherence";
+          } else if (i === totalClips - 1) {
+            mod = `resolving motion into steady composition, smooth deceleration, cinematic finish, phase ${phase}`;
+          } else if (phase === Math.ceil(totalClips / 2)) {
+            mod = `continued cinematic flow, seamless physical interaction, dynamic depth of field, phase ${phase}`;
+          } else {
+            mod = `seamless continuous action continuation, subtle motion evolution, smooth physics, phase ${phase}`;
+          }
+          chainPrompts.push(`${basePrompt}, ${mod}`);
+        }
+
+        const targetDuration = Number((1 / 16 + (totalClips * 32) / 16).toFixed(2));
 
         return {
           shot_id: s.id,
           shot_number: s.number,
           title: s.title || `Plano ${s.number}`,
           image_url: finalImageUrl,
-          chain_prompts: [p1, p2],
+          chain_prompts: chainPrompts,
           steps: Number(steps) || 20,
           fps: Number(fps) || 16,
-          target_duration_sec: 4.06,
+          target_duration_sec: targetDuration,
         };
       })
     );
