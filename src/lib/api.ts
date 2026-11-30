@@ -68,13 +68,17 @@ function post<T>(url: string, body?: unknown): Promise<T> {
  * Director / análisis
  * ------------------------------------------------------------------ */
 
-export function chat(
+export async function chat(
   messages: { role: string; content: string }[],
   project: unknown,
   mode: string,
   attachments: string[]
 ): Promise<ChatResponse> {
-  return post<ChatResponse>("/api/ai/chat", { messages, project, mode, attachments });
+  try {
+    return await post<ChatResponse>("/api/ai/chat", { messages, project, mode, attachments, action: "chat" });
+  } catch {
+    return await post<ChatResponse>("/api/viral/analyze?action=chat", { messages, project, mode, attachments, action: "chat" });
+  }
 }
 
 export function analyzeLink(input: {

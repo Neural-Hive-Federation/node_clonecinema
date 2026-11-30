@@ -1181,7 +1181,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).end();
   }
 
-  if (req.query?.action === "chat" || req.url?.includes("chat")) {
+  if (req.query?.action === "chat" || req.body?.action === "chat" || Array.isArray(req.body?.messages) || req.url?.includes("chat")) {
     return handleChat(req, res);
   }
 
