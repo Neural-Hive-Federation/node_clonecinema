@@ -6,7 +6,7 @@ import { uploadImageFile } from "../../lib/imageUpload";
 import { useSession } from "../../context/SessionContext";
 import { uid } from "../../lib/project";
 import { Field, FORMAT_CLASS, Section, Spinner, EmptyState, ImageLightbox } from "../ui";
-import { synthesizeShotPrompt } from "../../lib/coherence";
+import { synthesizeShotPrompt, getAdStage1Status } from "../../lib/coherence";
 
 export function StoryboardTab({
   project,
@@ -72,7 +72,7 @@ export function StoryboardTab({
     setError(null);
     try {
       const url = await uploadImageFile(file);
-      updateShot(shot.id, { imageUrl: url });
+      updateShot(shot.id, { imageUrl: url, imageSource: "user_custom" });
     } catch (err: any) {
       setError(err?.message || `Error al subir imagen para el Plano ${shot.number}`);
     } finally {
@@ -171,8 +171,18 @@ export function StoryboardTab({
     try {
       const shotRefData = getReferencesForShot(shot);
       const finalPrompt = synthesizeShotPrompt(shot, project, shotRefData);
-      const imageUrl = await generateImage(finalPrompt, project.format, shotRefData.refs, useMultiref ? 0.52 : undefined);
-      updateShot(shot.id, { imageUrl });
+      const imageUrl = await generateImage(
+        finalPrompt,
+        project.format,
+        shotRefData.refs,
+        useMultiref ? 0.52 : undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        project.mode
+      );
+      updateShot(shot.id, { imageUrl, imageSource: "ai_composed" });
       void refreshAccount();
     } catch (err: any) {
       if (isPaymentRequired(err)) openPaywall(err.message);
@@ -233,9 +243,12 @@ export function StoryboardTab({
           shotRefData.refs,
           useMultiref ? 0.52 : undefined,
           signal,
-          (st) => setBulkJobStatus(st)
+          (st) => setBulkJobStatus(st),
+          undefined,
+          true,
+          project.mode
         );
-        updateShot(currentShot.id, { imageUrl });
+        updateShot(currentShot.id, { imageUrl, imageSource: "ai_composed" });
         void refreshAccount();
       } catch (err: any) {
         if (signal.aborted || abortBulkRef.current || err?.message?.includes("cancelada")) {
@@ -564,21 +577,69 @@ export function StoryboardTab({
                       </button>
                     </div>
 
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        generate(shot);
-                      }}
-                      disabled={loading}
-                      title={`Generar imagen individual para el Plano ${shot.number}`}
-                      className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5 rounded-lg bg-black/85 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-200 border border-zinc-700/60 shadow-md backdrop-blur transition hover:border-signal hover:text-signal disabled:opacity-100"
-                    >
-                      {loading ? <Spinner size={11} /> : <Sparkles size={11} className="text-signal" />}
-                      {shot.imageUrl ? "Regenerar" : "Generar"}
-                    </button>
+                    {(() => {
+                      const stage1 = getAdStage1Status(shot, project);
+                      return (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            generate(shot);
+                          }}
+                          disabled={loading}
+                          title={
+                            stage1.badge === "needs_stage1"
+                              ? `Etapa 1: Extraer sujeto y componer Plano ${shot.number} dentro de tu Set`
+                              : `Generar imagen individual para el Plano ${shot.number}`
+                          }
+                          className={`absolute bottom-2 right-2 z-10 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold border shadow-md backdrop-blur transition disabled:opacity-100 ${
+                            stage1.badge === "needs_stage1"
+                              ? "bg-amber-500/90 text-black border-amber-300 hover:bg-amber-400"
+                              : "bg-black/85 text-zinc-200 border-zinc-700/60 hover:border-signal hover:text-signal"
+                          }`}
+                        >
+                          {loading ? (
+                            <Spinner size={11} />
+                          ) : (
+                            <Sparkles size={11} className={stage1.badge === "needs_stage1" ? "text-black" : "text-signal"} />
+                          )}
+                          {stage1.badge === "needs_stage1"
+                            ? "Componer en Set"
+                            : shot.imageUrl
+                            ? "Regenerar"
+                            : "Generar"}
+                        </button>
+                      );
+                    })()}
                   </div>
                   <div className="p-3">
-                    <div className="truncate text-[12.5px] font-semibold text-zinc-200">{shot.title}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="truncate text-[12.5px] font-semibold text-zinc-200">{shot.title}</div>
+                    </div>
+                    {project.mode === "ad" && (() => {
+                      const stage1 = getAdStage1Status(shot, project);
+                      if (stage1.badge === "needs_stage1") {
+                        return (
+                          <div className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                            <span>⚠ Pendiente Etapa 1 · Componer en Set</span>
+                          </div>
+                        );
+                      }
+                      if (stage1.badge === "ai_composed") {
+                        return (
+                          <div className="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            <span>✓ Etapa 1 · Compuesto en Set</span>
+                          </div>
+                        );
+                      }
+                      if (stage1.badge === "user_custom") {
+                        return (
+                          <div className="mt-1 inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                            <span>✓ Imagen propia lista para WAN</span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                     <div className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-400">{shot.camera}</div>
                   </div>
                 </div>

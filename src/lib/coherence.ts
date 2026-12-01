@@ -161,7 +161,70 @@ export function synthesizeShotPrompt(
   }
 
   // 6. Calidad y Coherencia Cinematográfica
-  parts.push("Cinematic film still, high narrative continuity, volumetric lighting, highly detailed 3D render, 8k resolution, masterpiece.");
+  const isPhotorealAd = project.mode === "ad" && (!char || !isNonHumanCharacter(`${char.name} ${char.description}`));
+  if (isPhotorealAd) {
+    parts.push(
+      "Photorealistic editorial commercial photography, seamless studio lighting, natural ground shadows, ultra sharp fabric and facial details, 8k resolution, masterpiece."
+    );
+  } else {
+    parts.push("Cinematic film still, high narrative continuity, volumetric lighting, highly detailed 3D render, 8k resolution, masterpiece.");
+  }
 
   return parts.join(" ");
+}
+
+/**
+ * REGLA DE ORO (ETAPA 1 — MODO ANUNCIO):
+ * Ninguna imagen cruda sube a WAN 2.1 en un Anuncio sin pasar primero por el
+ * Compositor Real de Escena (Etapa 1) en Storyboard o ser subida manualmente como
+ * imagen personalizada del plano.
+ */
+export function getAdStage1Status(
+  shot: Shot,
+  project: Project
+): {
+  readyForWan: boolean;
+  reason?: string;
+  badge: "ai_composed" | "user_custom" | "needs_stage1" | "standard";
+} {
+  if (project.mode !== "ad") {
+    return { readyForWan: true, badge: "standard" };
+  }
+
+  if (!shot.imageUrl) {
+    return {
+      readyForWan: false,
+      badge: "needs_stage1",
+      reason: `Plano ${shot.number} aún no tiene imagen generada.`,
+    };
+  }
+
+  if (shot.imageSource === "ai_composed") {
+    return { readyForWan: true, badge: "ai_composed" };
+  }
+
+  if (shot.imageSource === "user_custom") {
+    return { readyForWan: true, badge: "user_custom" };
+  }
+
+  const loc =
+    (shot.locationId ? project.locations.find((l) => l.id === shot.locationId) : undefined) ||
+    project.locations[0];
+  const hasSetImage = Boolean(loc?.imageUrl);
+
+  const img = shot.imageUrl.trim();
+  const isRawActorOrProp =
+    shot.imageSource === "raw_actor" ||
+    (project.characters || []).some((c) => c.avatarUrl && c.avatarUrl.trim() === img) ||
+    (project.props || []).some((p) => p.imageUrl && p.imageUrl.trim() === img);
+
+  if (hasSetImage && isRawActorOrProp) {
+    return {
+      readyForWan: false,
+      badge: "needs_stage1",
+      reason: `Plano ${shot.number} aún tiene la foto cruda sin componer en el Set "${loc?.name || "Set"}".`,
+    };
+  }
+
+  return { readyForWan: true, badge: "user_custom" };
 }

@@ -122,6 +122,7 @@ export interface Shot {
   imagePrompt: string;
   videoPrompt: string;
   imageUrl?: string;
+  imageSource?: "ai_composed" | "user_custom" | "raw_actor";
   videoUrl?: string;
   videoSegments?: string[];
   audioUrl?: string;

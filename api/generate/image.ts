@@ -93,10 +93,11 @@ try:
         AutoPipelineForText2Image,
         EDMDPMSolverMultistepScheduler
     )
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageOps, ImageFilter, ImageDraw
+    import numpy as np
 except ImportError:
     print("[clonecinema] Instalando dependencias de difusion en Kaggle...")
-    subprocess.run([sys.executable, "-m", "pip", "install", "diffusers", "transformers", "accelerate", "safetensors", "pillow", "-q"])
+    subprocess.run([sys.executable, "-m", "pip", "install", "diffusers", "transformers", "accelerate", "safetensors", "pillow", "numpy", "-q"])
     import torch
     from diffusers import (
         DiffusionPipeline,
@@ -104,7 +105,8 @@ except ImportError:
         AutoPipelineForText2Image,
         EDMDPMSolverMultistepScheduler
     )
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageOps, ImageFilter, ImageDraw
+    import numpy as np
 
 MODEL_ID = "playgroundai/playground-v2.5-1024px-aesthetic"
 READY_FILE = "/kaggle/working/result.json"
@@ -148,8 +150,9 @@ seed = int(PAYLOAD.get("seed", int(time.time()) % 100000))
 steps = int(PAYLOAD.get("steps", 20))
 guidance_scale = float(PAYLOAD.get("guidance_scale", 3.0))
 strength = float(PAYLOAD.get("strength", 0.65))
+project_mode = str(PAYLOAD.get("mode") or "clone").lower()
 
-# Referencias visuales en Base64
+# Referencias visuales en Base64 o URL
 char_b64 = PAYLOAD.get("character_image_b64")
 loc_b64 = PAYLOAD.get("location_image_b64")
 prop_b64 = PAYLOAD.get("prop_image_b64")
@@ -176,6 +179,214 @@ def decode_image(b64_or_url: str | None) -> Image.Image | None:
         return None
 
 
+_REMBG_SESSION = None
+
+
+def get_rembg_session():
+    global _REMBG_SESSION
+    if _REMBG_SESSION is not None:
+        return _REMBG_SESSION
+    try:
+        from rembg import new_session
+    except ImportError:
+        print("[clonecinema] Etapa 1: Instalando rembg + onnxruntime para recorte quirurgico...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "rembg", "onnxruntime", "-q"], check=False)
+        from rembg import new_session
+    for model_name in ("isnet-general-use", "u2net"):
+        try:
+            print(f"[clonecinema] Cargando modelo de segmentacion: {model_name}...")
+            _REMBG_SESSION = new_session(model_name)
+            return _REMBG_SESSION
+        except Exception as e:
+            print(f"[clonecinema] Aviso cargando {model_name}: {e}")
+    return None
+
+
+def extract_subject_rgba(img: Image.Image) -> Image.Image:
+    """
+    Extrae unicamente el sujeto (modelo + vestuario o prop) eliminando el fondo original
+    con segmentacion neuronal y limpieza anti-halo de bordes.
+    """
+    if img.mode == "RGBA":
+        alpha_arr = np.array(img.split()[3])
+        if alpha_arr.min() < 20 and (alpha_arr < 20).mean() > 0.08:
+            print("[clonecinema] Sujeto ya trae transparencia alfa limpia.")
+            return img
+
+    try:
+        from rembg import remove
+        session = get_rembg_session()
+        if session is not None:
+            cutout = remove(img.convert("RGB"), session=session)
+        else:
+            cutout = remove(img.convert("RGB"))
+        cutout = cutout.convert("RGBA")
+
+        arr = np.array(cutout).astype(np.float32)
+        alpha = arr[:, :, 3]
+        # Eliminar ruido tenue del fondo y endurecer interior del sujeto
+        alpha = np.where(alpha < 24, 0.0, alpha)
+        alpha = np.where(alpha > 232, 255.0, alpha)
+        alpha_img = Image.fromarray(alpha.astype(np.uint8), mode="L")
+        # Leve erosion de 1px para quitar halos claros del fondo anterior + suavizado natural
+        alpha_img = alpha_img.filter(ImageFilter.MinFilter(3))
+        alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(0.9))
+        cutout.putalpha(alpha_img)
+        print("[clonecinema] Etapa 1: Fondo eliminado con exito (recorte limpio RGBA).")
+        return cutout
+    except Exception as e:
+        print(f"[clonecinema] Aviso: fallo rembg ({e}), manteniendo imagen original.")
+        return img.convert("RGBA")
+
+
+def harmonize_subject_lighting(
+    subject_rgba: Image.Image,
+    bg_rgb: Image.Image,
+    blend_factor: float = 0.18
+) -> Image.Image:
+    """
+    Ajusta sutilmente la temperatura de color y exposicion del sujeto para heredar
+    la luz del Set sin alterar el color real ni los detalles de la prenda.
+    """
+    try:
+        bg_arr = np.array(bg_rgb.convert("RGB")).astype(np.float32)
+        h, w, _ = bg_arr.shape
+        # Muestrear la iluminacion ambiental de la zona central/inferior del escenario
+        stage_zone = bg_arr[int(h * 0.25):int(h * 0.85), int(w * 0.15):int(w * 0.85), :]
+        bg_mean = stage_zone.mean(axis=(0, 1))
+
+        subj_arr = np.array(subject_rgba).astype(np.float32)
+        alpha = subj_arr[:, :, 3]
+        fg_mask = alpha > 128
+        if fg_mask.sum() < 100:
+            return subject_rgba
+
+        fg_pixels = subj_arr[:, :, :3][fg_mask]
+        fg_mean = fg_pixels.mean(axis=0)
+
+        # Transferencia conservadora de tono ambiental (clamped para proteger blancos/colores)
+        ratio = np.clip((bg_mean + 20.0) / (fg_mean + 20.0), 0.78, 1.24)
+        adjusted = subj_arr[:, :, :3] * ((1.0 - blend_factor) + blend_factor * ratio)
+        subj_arr[:, :, :3] = np.clip(adjusted, 0, 255)
+        return Image.fromarray(subj_arr.astype(np.uint8), mode="RGBA")
+    except Exception as e:
+        print(f"[clonecinema] Aviso armonizacion de luz: {e}")
+        return subject_rgba
+
+
+def is_same_image_ref(a_ref: str | None, b_ref: str | None, a_img: Image.Image | None, b_img: Image.Image | None) -> bool:
+    if not a_img or not b_img:
+        return False
+    if a_ref and b_ref and a_ref.strip() == b_ref.strip():
+        return True
+    try:
+        ta = np.array(a_img.convert("RGB").resize((32, 32))).astype(np.float32)
+        tb = np.array(b_img.convert("RGB").resize((32, 32))).astype(np.float32)
+        diff = float(np.abs(ta - tb).mean())
+        return diff < 8.0
+    except Exception:
+        return False
+
+
+def studio_compose_ad_scene(
+    target_width: int,
+    target_height: int,
+    loc_img: Image.Image,
+    char_img: Image.Image | None,
+    prop_img: Image.Image | None,
+    prop_is_duplicate: bool = False
+) -> tuple[Image.Image, Image.Image]:
+    """
+    ETAPA 1 — Compositor Profesional de Escena para Anuncios:
+    1. Monta el Set real en resolucion objetivo.
+    2. Extrae limpiamente al Actor+Vestuario sin su fondo original.
+    3. Calcula anclaje geometrico inteligente (borde inferior si viene recortado, o suelo + sombra si es cuerpo completo).
+    4. Armoniza iluminacion ambiental y genera mascara protectora del sujeto.
+    """
+    bg_rgba = ImageOps.fit(loc_img.convert("RGBA"), (target_width, target_height), Image.Resampling.LANCZOS)
+    canvas = bg_rgba.copy()
+    subject_mask_canvas = Image.new("L", (target_width, target_height), 0)
+
+    primary_img = char_img if char_img is not None else prop_img
+    secondary_prop = prop_img if (char_img is not None and prop_img is not None and not prop_is_duplicate) else None
+
+    if primary_img is not None:
+        cutout = extract_subject_rgba(primary_img)
+        orig_h = cutout.height
+        alpha_band = cutout.split()[3]
+        bbox = alpha_band.getbbox()
+        touches_bottom = False
+        if bbox:
+            touches_bottom = bbox[3] >= (orig_h - 8)
+            cutout = cutout.crop(bbox)
+
+        # Escala editorial de pasarela / comercial
+        max_h = int(target_height * (0.83 if touches_bottom else 0.78))
+        max_w = int(target_width * 0.86)
+        scale = min(max_h / max(1, cutout.height), max_w / max(1, cutout.width))
+        new_w = max(1, int(cutout.width * scale))
+        new_h = max(1, int(cutout.height * scale))
+        cutout_resized = cutout.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        cutout_resized = harmonize_subject_lighting(cutout_resized, bg_rgba, blend_factor=0.18)
+
+        pos_x = (target_width - new_w) // 2
+        if touches_bottom:
+            # Si la foto fuente cortaba tobillos/piernas, anclar al ras inferior para no flotar
+            pos_y = target_height - new_h
+        else:
+            # Cuerpo completo con pies: plantar sobre el suelo de la pasarela + sombra de contacto
+            floor_y = int(target_height * 0.94)
+            pos_y = max(int(target_height * 0.08), floor_y - new_h)
+
+            shadow_layer = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(shadow_layer)
+            sh_w = int(new_w * 0.62)
+            sh_h = max(14, int(target_height * 0.024))
+            cx = pos_x + new_w // 2
+            cy = pos_y + new_h - int(sh_h * 0.25)
+            draw.ellipse([cx - sh_w // 2, cy - sh_h // 2, cx + sh_w // 2, cy + sh_h // 2], fill=(0, 0, 0, 145))
+            shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(14))
+            canvas = Image.alpha_composite(canvas, shadow_layer)
+
+        # Sombra ambiental muy suave detras del contorno para profundidad 3D
+        ambient_shadow = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
+        sil_alpha = cutout_resized.split()[3].point(lambda p: int(p * 0.28))
+        sil_black = Image.new("RGBA", cutout_resized.size, (0, 0, 0, 255))
+        sil_black.putalpha(sil_alpha)
+        ambient_shadow.paste(sil_black, (pos_x + 6, pos_y + 10), sil_black)
+        ambient_shadow = ambient_shadow.filter(ImageFilter.GaussianBlur(18))
+        canvas = Image.alpha_composite(canvas, ambient_shadow)
+
+        # Pegar sujeto real recortado y registrar su mascara protectora
+        fg_layer = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
+        fg_layer.paste(cutout_resized, (pos_x, pos_y), cutout_resized)
+        canvas = Image.alpha_composite(canvas, fg_layer)
+        subject_mask_canvas.paste(cutout_resized.split()[3], (pos_x, pos_y))
+
+    if secondary_prop is not None:
+        print("[clonecinema] Etapa 1: Componiendo Prop independiente sin fondo...")
+        prop_cut = extract_subject_rgba(secondary_prop)
+        pbbox = prop_cut.split()[3].getbbox()
+        if pbbox:
+            prop_cut = prop_cut.crop(pbbox)
+        p_max = int(min(target_width, target_height) * 0.30)
+        p_scale = min(p_max / max(1, prop_cut.width), p_max / max(1, prop_cut.height))
+        pw = max(1, int(prop_cut.width * p_scale))
+        ph = max(1, int(prop_cut.height * p_scale))
+        prop_resized = prop_cut.resize((pw, ph), Image.Resampling.LANCZOS)
+        prop_resized = harmonize_subject_lighting(prop_resized, bg_rgba, blend_factor=0.18)
+        px = int(target_width * 0.68)
+        py = int(target_height * 0.66)
+        p_layer = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
+        p_layer.paste(prop_resized, (px, py), prop_resized)
+        canvas = Image.alpha_composite(canvas, p_layer)
+        p_mask = Image.new("L", (target_width, target_height), 0)
+        p_mask.paste(prop_resized.split()[3], (px, py))
+        subject_mask_canvas = Image.fromarray(np.maximum(np.array(subject_mask_canvas), np.array(p_mask)), mode="L")
+
+    return canvas.convert("RGB"), subject_mask_canvas
+
+
 def compose_multi_reference(
     target_width: int,
     target_height: int,
@@ -184,8 +395,7 @@ def compose_multi_reference(
     prop_img: Image.Image | None
 ) -> Image.Image | None:
     """
-    Construye un canvas preliminar unificando el set (fondo), actor (sujeto)
-    y prop (objeto) para condicionar el proceso de difusión latente.
+    Compositor estandar para otros modos (clone/saga).
     """
     if not loc_img and not char_img and not prop_img:
         return None
@@ -224,7 +434,7 @@ def main() -> None:
     t_start = time.time()
     print("=" * 60)
     print(f"[clonecinema] Iniciando Generador Híbrido con {MODEL_ID}")
-    print(f"[clonecinema] Job ID: {job_id}")
+    print(f"[clonecinema] Job ID: {job_id} | Project Mode: {project_mode}")
     print(f"[clonecinema] Prompt: {prompt}")
     print(f"[clonecinema] Aspect Ratio: {aspect_ratio} ({width}x{height})")
     print(f"[clonecinema] Steps: {steps} | Guidance: {guidance_scale} | Seed: {seed}")
@@ -236,7 +446,15 @@ def main() -> None:
 
     has_refs = bool(char_img or loc_img or prop_img or direct_init_img)
     ref_count = sum(1 for x in [char_img, loc_img, prop_img, direct_init_img] if x is not None)
-    print(f"[clonecinema] Referencias visuales activas: {ref_count} (Direct Init: {bool(direct_init_img)}, Actor: {bool(char_img)}, Set: {bool(loc_img)}, Prop: {bool(prop_img)})")
+    prop_dup = is_same_image_ref(char_b64, prop_b64, char_img, prop_img)
+    use_studio_ad_compositor = (
+        project_mode == "ad"
+        and direct_init_img is None
+        and loc_img is not None
+        and (char_img is not None or prop_img is not None)
+    )
+    print(f"[clonecinema] Referencias activas: {ref_count} (Actor: {bool(char_img)}, Set: {bool(loc_img)}, Prop: {bool(prop_img)}, PropDup: {prop_dup})")
+    print(f"[clonecinema] Etapa 1 Studio Ad Compositor: {'ACTIVO' if use_studio_ad_compositor else 'ESTANDAR'}")
     print("=" * 60)
 
     t_load_start = time.time()
@@ -252,8 +470,22 @@ def main() -> None:
 
     t_gen_start = time.time()
     generated_images = []
+    subject_lock_mask = None
+    effective_strength = strength
 
-    if has_refs:
+    if use_studio_ad_compositor:
+        print("[clonecinema] Ejecutando ETAPA 1: Recorte quirurgico + Montaje en Set + Mascara Protectora...")
+        init_image, raw_subject_mask = studio_compose_ad_scene(
+            width, height, loc_img, char_img, prop_img, prop_is_duplicate=prop_dup
+        )
+        # Erosionar 5px el borde para que la difusion funda el contorno/rim-light,
+        # pero mantener el 88% del interior (rostro + cuerpo + vestuario) 100% fiel
+        core_mask = raw_subject_mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4.0))
+        subject_lock_mask = core_mask.point(lambda p: int(p * 0.88))
+        effective_strength = 0.28
+        pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
+        pipe.to("cuda")
+    elif has_refs:
         print(f"[clonecinema] Modo IMAGE-TO-IMAGE / MULTI-REFERENCIA activo (strength={strength})")
         if direct_init_img:
             init_image = ImageOps.fit(direct_init_img.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
@@ -275,12 +507,19 @@ def main() -> None:
             res = pipe(
                 prompt=prompt,
                 image=init_image,
-                strength=strength,
+                strength=effective_strength,
                 negative_prompt=negative_prompt,
-                num_inference_steps=steps,
-                guidance_scale=guidance_scale,
+                num_inference_steps=max(steps, 22) if use_studio_ad_compositor else steps,
+                guidance_scale=3.5 if use_studio_ad_compositor else guidance_scale,
                 generator=generator
             )
+            out_img = res.images[0]
+            if use_studio_ad_compositor and subject_lock_mask is not None:
+                if out_img.size != init_image.size:
+                    out_img = out_img.resize(init_image.size, Image.Resampling.LANCZOS)
+                # Fusion final: Fondo y bordes integrados por difusion + interior del sujeto/prenda bloqueado
+                out_img = Image.composite(init_image, out_img, subject_lock_mask)
+                print("[clonecinema] Etapa 1: Mascara protectora de identidad y vestuario aplicada con exito.")
         else:
             res = pipe(
                 prompt=prompt,
@@ -291,12 +530,13 @@ def main() -> None:
                 height=height,
                 generator=generator
             )
+            out_img = res.images[0]
 
         file_path = f"/kaggle/working/output_image_{idx}.png" if count > 1 else OUTPUT_FILE
-        res.images[0].save(file_path, format="PNG")
+        out_img.save(file_path, format="PNG")
         generated_images.append(file_path)
         if idx == 0 and count > 1:
-            res.images[0].save(OUTPUT_FILE, format="PNG")
+            out_img.save(OUTPUT_FILE, format="PNG")
         print(f"[clonecinema] Imagen {idx + 1} guardada en {file_path}")
 
     t_gen_elapsed = round(time.time() - t_gen_start, 2)
@@ -309,7 +549,7 @@ def main() -> None:
         "width": width,
         "height": height,
         "seed": seed,
-        "mode": "img2img_multiref" if has_refs else "text2img",
+        "mode": "studio_ad_compositor" if use_studio_ad_compositor else ("img2img_multiref" if has_refs else "text2img"),
         "reference_count": ref_count,
         "seconds": t_gen_elapsed,
         "status": "done"
@@ -397,7 +637,7 @@ export default async function handler(req: any, res: any) {
       return res.status(405).json({ error: "Method not allowed" });
     }
 
-    const { prompt, aspectRatio, references, strength, count, negativePrompt, negative_prompt } = req.body || {};
+    const { prompt, aspectRatio, references, strength, count, negativePrompt, negative_prompt, mode } = req.body || {};
     if (!prompt || typeof prompt !== "string") {
       return res.status(400).json({ error: "Falta el prompt de la imagen." });
     }
@@ -441,6 +681,7 @@ export default async function handler(req: any, res: any) {
       location_image_b64: locRef,
       prop_image_b64: propRef,
       strength: typeof strength === "number" ? strength : 0.65,
+      mode: typeof mode === "string" ? mode : "clone",
       seed: Math.floor(Math.random() * 100000),
     };
 

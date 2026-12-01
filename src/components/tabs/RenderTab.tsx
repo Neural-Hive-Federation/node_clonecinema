@@ -4,6 +4,7 @@ import type { Project, ProjectUpdater, Shot } from "../../types";
 import { isPaymentRequired, startVideo, videoStatus, waitForJobFull, cancelVideoJob } from "../../lib/api";
 import { extractLastFrameFromVideo } from "../../lib/videoUtils";
 import { buildBatchPayload } from "../../lib/frameChainer";
+import { getAdStage1Status } from "../../lib/coherence";
 import { useSession } from "../../context/SessionContext";
 import { FORMAT_CLASS, Section, Spinner } from "../ui";
 
@@ -330,6 +331,15 @@ export function RenderTab({
 
   // Renderizado individual de un plano con encadenamiento
   async function render(shot: Shot) {
+    // Regla de Oro (Etapa 1 — Modo Anuncio): ninguna foto cruda sube a WAN sin componerse en el Set
+    const stage1 = getAdStage1Status(shot, project);
+    if (!stage1.readyForWan) {
+      setError(
+        `🛡️ Regla de Oro (Etapa 1): ${stage1.reason} Ve a Storyboard y pulsa "Componer en Set" (o sube una imagen personalizada del plano) antes de renderizar en WAN 2.1.`
+      );
+      return;
+    }
+
     setError(null);
     updateShot(shot.id, { status: "rendering", error: undefined });
     try {
@@ -371,6 +381,16 @@ export function RenderTab({
       .sort((a, b) => a.number - b.number);
 
     if (targetShots.length === 0) return;
+
+    // Regla de Oro (Etapa 1 — Modo Anuncio): verificar que todos los planos seleccionados pasaron Etapa 1
+    const uncomposedShots = targetShots.filter((s) => !getAdStage1Status(s, project).readyForWan);
+    if (uncomposedShots.length > 0) {
+      const list = uncomposedShots.map((s) => `P${s.number}`).join(", ");
+      setError(
+        `🛡️ Regla de Oro (Etapa 1 — Anuncio): Los planos ${list} aún tienen fotos crudas sin componer en tu Set. Ve primero a la pestaña Storyboard y ejecuta "Componer en Set" (o sube una imagen personalizada) antes de lanzar el lote a WAN 2.1.`
+      );
+      return;
+    }
 
     setBulkRendering(true);
     abortBulkRef.current = false;
@@ -691,6 +711,25 @@ export function RenderTab({
           </button>
         </div>
       )}
+
+      {project.mode === "ad" && (() => {
+        const pendingStage1 = (project.shots || []).filter((s) => !getAdStage1Status(s, project).readyForWan);
+        if (pendingStage1.length === 0) return null;
+        return (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11.5px] text-amber-200">
+            <CircleAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
+            <div>
+              <span className="font-bold text-amber-300">Regla de Oro activa (Etapa 1 · Anuncio): </span>
+              <span>
+                {pendingStage1.length === 1
+                  ? `El plano P${pendingStage1[0].number} aún tiene la foto cruda sin componer en tu Set.`
+                  : `Los planos ${pendingStage1.map((s) => `P${s.number}`).join(", ")} aún tienen la foto cruda sin componer en tu Set.`}
+                {" "}Compón primero la escena en la pestaña <strong>Storyboard</strong> (botón <em>Componer en Set</em>) o sube una imagen personalizada antes de enviar a WAN 2.1.
+              </span>
+            </div>
+          </div>
+        );
+      })()}
 
       {error && (
         <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/5 px-3 py-2.5 text-[11.5px] text-red-300">
