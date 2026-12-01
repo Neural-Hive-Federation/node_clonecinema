@@ -4,12 +4,14 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
   const [showModal, setShowModal] = useState(false);
   const [isWanOnline, setIsWanOnline] = useState(false);
   const lastActivityRef = useRef(Date.now());
+  const nextCheckAtRef = useRef(0);
   const idleTimeoutMs = idleTimeoutMinutes * 60 * 1000;
 
   // Actualizar última actividad del usuario en cualquier interacción
   useEffect(() => {
     const handleActivity = () => {
       lastActivityRef.current = Date.now();
+      nextCheckAtRef.current = 0;
     };
 
     window.addEventListener("mousemove", handleActivity);
@@ -32,7 +34,7 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
       const idleTime = now - lastActivityRef.current;
 
       // Si ha pasado el tiempo de inactividad y el modal no está ya abierto
-      if (idleTime >= idleTimeoutMs && !showModal) {
+      if (idleTime >= idleTimeoutMs && !showModal && now >= nextCheckAtRef.current) {
         try {
           const res = await fetch("/api/wan/status");
           if (res.ok) {
@@ -40,10 +42,17 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
             if (data.online) {
               setIsWanOnline(true);
               setShowModal(true);
+            } else {
+              setIsWanOnline(false);
+              // Si la GPU ya está apagada, espaciar las revisiones a 5 min para ahorrar invocaciones
+              nextCheckAtRef.current = now + 5 * 60 * 1000;
             }
+          } else {
+            nextCheckAtRef.current = now + 5 * 60 * 1000;
           }
         } catch {
-          // Ignorar fallos de red esporádicos
+          // Ignorar fallos de red esporádicos y espaciar reintento
+          nextCheckAtRef.current = now + 2 * 60 * 1000;
         }
       }
     }, 20000); // Chequeo cada 20 segundos

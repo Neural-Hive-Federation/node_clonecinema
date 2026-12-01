@@ -160,7 +160,8 @@ export default async function handler(req: any, res: any) {
     }
 
     // --- ACCIONES POST ---
-    const { action, tunnelUrl } = req.body || {};
+    const action = req.body?.action || req.query?.action;
+    const tunnelUrl = req.body?.tunnelUrl;
 
     // 1. Despertar GPU Automáticamente vía API Kaggle (SaaS Autónomo)
     if (action === "wake") {
