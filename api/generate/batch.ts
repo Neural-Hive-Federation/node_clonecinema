@@ -232,6 +232,8 @@ export default async function handler(req: any, res: any) {
     const dynamicPayload = {
       batch_id: batchId,
       project_id: projectId,
+      supabase_url: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "",
+      supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "",
       mode: "batch_shots",
       aspect_ratio: aspectRatio,
       fps: Number(fps) || 16,

@@ -217,7 +217,8 @@ export async function generateImage(
   onStatusUpdate?: (status: string) => void,
   negativePrompt?: string,
   autoRetry: boolean = true,
-  mode?: string
+  mode?: string,
+  engineMode?: "auto" | "studio_exact" | "multiref_creative"
 ): Promise<string> {
   if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
   const data = await post<{
@@ -225,7 +226,7 @@ export async function generateImage(
     imageUrl?: string;
     jobId?: string;
     error?: string;
-  }>("/api/generate/image", { prompt, aspectRatio, references, strength, negativePrompt, mode });
+  }>("/api/generate/image", { prompt, aspectRatio, references, strength, negativePrompt, mode, engineMode });
 
   if (data.imageUrl) return data.imageUrl;
   if (data.jobId) {
@@ -253,7 +254,8 @@ export async function generateImage(
           onStatusUpdate,
           negativePrompt,
           false,
-          mode
+          mode,
+          engineMode
         );
       }
       throw err;

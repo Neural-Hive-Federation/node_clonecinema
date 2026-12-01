@@ -319,6 +319,155 @@ def process_single_shot(pipe, shot_cfg: dict, width: int, height: int, fps: int)
     }
 
 
+def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> str | None:
+    """
+    Ensambla automáticamente la película Master completa del proyecto en Supabase
+    uniendo TODOS los planos renderizados en orden + locución + música de fondo,
+    y guarda publish.masterVideoUrl + publish.masterShotsHash para que la pestaña
+    Publicar y su botón Descargar siempre apunten a la obra maestra real en curso.
+    """
+    project_id = PAYLOAD.get("project_id")
+    supabase_url = PAYLOAD.get("supabase_url") or os.environ.get("SUPABASE_URL") or "https://micjwzatshemmovaneix.supabase.co"
+    supabase_key = PAYLOAD.get("supabase_key") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    if not project_id or not supabase_key:
+        return None
+
+    try:
+        print("\n🎬 [MASTER AUTO-ASSEMBLY] Ensamblando película Master completa con todos los planos...")
+        get_req = urllib.request.Request(
+            f"{supabase_url}/rest/v1/projects?id=eq.{project_id}&select=*",
+            headers={"apikey": supabase_key, "Authorization": f"Bearer {supabase_key}"}
+        )
+        with urllib.request.urlopen(get_req, timeout=20) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not rows:
+            return None
+
+        proj = rows[0]
+        shots = sorted(proj.get("shots") or [], key=lambda s: s.get("number", 0))
+        audio = proj.get("audio") or {}
+        shots_hash = "|".join((s.get("videoUrl") or "").strip() for s in shots)
+        rendered = [s for s in shots if (s.get("videoUrl") or "").strip()]
+        if not rendered:
+            return None
+
+        work_dir = "/kaggle/working/master_build"
+        os.makedirs(work_dir, exist_ok=True)
+        concat_lines = []
+
+        for s in rendered:
+            num = s.get("number", 0)
+            url = (s.get("videoUrl") or "").strip()
+            local_raw = f"/kaggle/working/output_video_shot_{num}.mp4"
+            if not os.path.exists(local_raw):
+                local_raw = os.path.join(work_dir, f"dl_shot_{num}.mp4")
+                dl_req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(dl_req, timeout=60) as r, open(local_raw, "wb") as f:
+                    f.write(r.read())
+            norm_path = os.path.join(work_dir, f"norm_shot_{num}.mp4")
+            subprocess.run([
+                "ffmpeg", "-y", "-i", local_raw,
+                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-an", norm_path
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            concat_lines.append(f"file '{norm_path}'")
+
+        concat_txt = os.path.join(work_dir, "concat.txt")
+        with open(concat_txt, "w", encoding="utf-8") as f:
+            f.write("\n".join(concat_lines))
+
+        video_only = os.path.join(work_dir, "master_video_only.mp4")
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", video_only],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        final_master = os.path.join(work_dir, "master_final.mp4")
+        narr_url = (audio.get("narrationUrl") or "").strip()
+        music_url = (audio.get("musicUrl") or "").strip()
+
+        voice_file = os.path.join(work_dir, "voice.mp3")
+        music_file = os.path.join(work_dir, "music.mp3")
+        has_voice = False
+        has_music = False
+
+        if narr_url.startswith("http"):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(narr_url, headers={"User-Agent": "Mozilla/5.0"}), timeout=40) as r, open(voice_file, "wb") as f:
+                    f.write(r.read())
+                has_voice = os.path.getsize(voice_file) > 1024
+            except Exception:
+                has_voice = False
+
+        if music_url.startswith("http"):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(music_url, headers={"User-Agent": "Mozilla/5.0"}), timeout=40) as r, open(music_file, "wb") as f:
+                    f.write(r.read())
+                has_music = os.path.getsize(music_file) > 1024
+            except Exception:
+                has_music = False
+
+        if has_voice and has_music:
+            subprocess.run([
+                "ffmpeg", "-y", "-i", video_only, "-i", voice_file, "-stream_loop", "-1", "-i", music_file,
+                "-filter_complex", "[1:a]volume=1.0[voice];[2:a]volume=0.22[music];[voice][music]amix=inputs=2:duration=longest:dropout_transition=2[aout]",
+                "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart", "-shortest", final_master
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif has_voice:
+            subprocess.run([
+                "ffmpeg", "-y", "-i", video_only, "-i", voice_file,
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart", "-shortest", final_master
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif has_music:
+            subprocess.run([
+                "ffmpeg", "-y", "-i", video_only, "-stream_loop", "-1", "-i", music_file,
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart", "-shortest", final_master
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            final_master = video_only
+
+        master_filename = f"master_{project_id}_{int(time.time())}.mp4"
+        with open(final_master, "rb") as f:
+            m_data = f.read()
+
+        up_req = urllib.request.Request(
+            f"{supabase_url}/storage/v1/object/videos/{master_filename}",
+            data=m_data,
+            headers={
+                "apikey": supabase_key,
+                "Authorization": f"Bearer {supabase_key}",
+                "Content-Type": "video/mp4",
+                "x-upsert": "true",
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(up_req, timeout=90) as resp:
+            print(f"🚀 [Master Upload] {master_filename} subido con éxito: {resp.status}")
+
+        master_public_url = f"{supabase_url}/storage/v1/object/public/videos/{master_filename}"
+        publish = proj.get("publish") or {}
+        publish["masterVideoUrl"] = master_public_url
+        publish["masterShotsHash"] = shots_hash
+
+        patch_req = urllib.request.Request(
+            f"{supabase_url}/rest/v1/projects?id=eq.{project_id}",
+            data=json.dumps({"publish": publish}).encode("utf-8"),
+            headers={
+                "apikey": supabase_key,
+                "Authorization": f"Bearer {supabase_key}",
+                "Content-Type": "application/json"
+            },
+            method="PATCH"
+        )
+        with urllib.request.urlopen(patch_req, timeout=20) as p_resp:
+            print(f"✅ [Master DB Sync] publish.masterVideoUrl actualizado -> {master_public_url}")
+        return master_public_url
+    except Exception as e:
+        print(f"⚠️ [Master Auto-Assembly Warning]: {e}")
+        return None
+
+
 def main() -> None:
     started_total = time.time()
     aspect = PAYLOAD.get("aspect_ratio") or "safe_9:16"
@@ -345,6 +494,9 @@ def main() -> None:
         import shutil
         shutil.copyfile(all_results[0]["video_path"], "/kaggle/working/output_video.mp4")
 
+    # Ensamblar automáticamente el Video Master actualizado del proyecto con todos sus planos y audios
+    master_url = assemble_and_upload_master_video(width, height, fps)
+
     total_time = round(time.time() - started_total, 1)
     print(f"\n=======================================================")
     print(f"🎉🎉 BATCH COMPLETO: {len(all_results)} PLANO(S) PROCESADOS EN {total_time}s!")
@@ -357,6 +509,7 @@ def main() -> None:
                 "mode": mode,
                 "shots_count": len(all_results),
                 "total_batch_seconds": total_time,
+                "master_video_url": master_url,
                 "shots": all_results
             },
             fh,

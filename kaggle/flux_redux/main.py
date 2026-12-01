@@ -1,56 +1,68 @@
 from __future__ import annotations
 
 """
-CloneCinema — FLUX.1 + Redux Multi-Reference Generation Kernel.
-Arquitectura de Ultra-Coherencia Cinematográfica:
-1. Extracción independiente de embeddings latentes para Actor, Set y Prop vía FluxPriorReduxPipeline.
-2. Fusión latente ponderada (Identity / Atmosphere / Hero Object).
-3. Inferencia guiada por lenguaje natural (T5-XXL) + Transformer de FLUX.1 con CPU offload para 16GB VRAM.
+CloneCinema — Multi-Reference Generative Studio Kernel (OmniGen2 + FLUX.1 Kontext 4-bit).
+Motor gratuito de Multi-Referencia Real en Kaggle GPU (T4 x2):
+1. Primario (Apache 2.0, sin token): OmniGen2/OmniGen2 — soporta múltiples imágenes
+   simultáneas (Actor + Set + Prop/Vestuario) con cambio real de pose, vestuario,
+   interacción con objetos y preservación de identidad facial.
+2. Alternativo (con HF_TOKEN): FLUX.1-Kontext-dev cuantizado en 4-bit NF4 (bitsandbytes)
+   para edición contextual fotorrealista en 16 GB VRAM.
 """
 
 import base64
+import gc
 import io
 import json
 import os
 import subprocess
 import sys
 import time
-import gc
+import urllib.request
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
-# Dependencias necesarias para FLUX y Redux en Diffusers
-try:
-    import torch
-    import diffusers
-    from diffusers import FluxPipeline, FluxPriorReduxPipeline
-    from PIL import Image, ImageOps
-except ImportError:
-    print("[clonecinema-flux-redux] Instalando dependencias de FLUX en entorno Kaggle...")
-    subprocess.run([
-        sys.executable, "-m", "pip", "install", "-U",
-        "diffusers", "transformers", "accelerate", "safetensors",
-        "sentencepiece", "protobuf", "pillow", "huggingface_hub", "-q"
-    ], check=True)
-    import torch
-    import diffusers
-    from diffusers import FluxPipeline, FluxPriorReduxPipeline
-    from PIL import Image, ImageOps
+import numpy as np
+from PIL import Image, ImageOps
+
+
+def ensure_diffusers_multiref():
+    """Garantiza que diffusers tenga OmniGen2Pipeline / FluxKontextPipeline disponible."""
+    try:
+        import torch  # noqa: F401
+        from diffusers import OmniGen2Pipeline  # noqa: F401
+        return
+    except Exception:
+        print("[clonecinema-multiref] Actualizando diffusers/transformers para soporte OmniGen2 + FLUX Kontext...")
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install", "-U",
+                "diffusers", "transformers", "accelerate", "safetensors",
+                "sentencepiece", "protobuf", "pillow", "huggingface_hub", "-q",
+            ],
+            check=True,
+        )
+
+
+ensure_diffusers_multiref()
+import torch
+from diffusers import DiffusionPipeline
 
 READY_FILE = "/kaggle/working/result.json"
 OUTPUT_FILE = "/kaggle/working/output_image.png"
 
-# Inyección de Payload dinámico desde CloneCinema
 RAW_B64 = "__PAYLOAD_B64__"
 
 DEFAULT_PAYLOAD = {
-    "job_id": "flux_redux_keyframe",
-    "prompt": "Cinematic film still, ultra realistic, dramatic cinematic lighting, 8k masterpiece",
+    "job_id": "multiref_keyframe",
+    "engine": "omnigen2",  # 'omnigen2' (default Apache 2.0) o 'flux_kontext' (4-bit con HF_TOKEN)
+    "prompt": "Photorealistic editorial portrait, cinematic natural lighting, 8k masterpiece",
+    "negative_prompt": "ugly, deformed, blurry, distorted anatomy, extra limbs, fused fingers, low quality, watermark, text, collage, split screen",
     "aspect_ratio": "9:16",
-    "steps": 4,
-    "guidance_scale": 3.5,
+    "steps": 28,
+    "text_guidance_scale": 5.0,
+    "image_guidance_scale": 2.0,
     "seed": 42,
-    "model_variant": "schnell"  # 'schnell' (4 steps, Apache 2.0) o 'dev' (20-25 steps, máxima fidelidad)
 }
 
 try:
@@ -59,207 +71,287 @@ try:
     else:
         PAYLOAD = DEFAULT_PAYLOAD
 except Exception as e:
-    print(f"[clonecinema-flux-redux] Error decodificando payload: {e}. Usando default.")
+    print(f"[clonecinema-multiref] Error decodificando payload: {e}. Usando default.")
     PAYLOAD = DEFAULT_PAYLOAD
 
 RATIOS = {
-    "9:16": (768, 1344),
-    "16:9": (1344, 768),
+    "9:16": (768, 1280),
+    "16:9": (1280, 768),
     "1:1": (1024, 1024),
 }
 
-job_id = PAYLOAD.get("job_id", "default_job")
-prompt = PAYLOAD.get("prompt") or DEFAULT_PAYLOAD["prompt"]
-aspect_ratio = PAYLOAD.get("aspect_ratio", "9:16")
-width, height = RATIOS.get(aspect_ratio, (768, 1344))
-seed = int(PAYLOAD.get("seed", int(time.time()) % 100000))
-model_variant = PAYLOAD.get("model_variant", "schnell").lower()
-steps = int(PAYLOAD.get("steps", 4 if model_variant == "schnell" else 24))
-guidance_scale = float(PAYLOAD.get("guidance_scale", 3.5 if model_variant == "dev" else 0.0))
-hf_token = PAYLOAD.get("hf_token") or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
 
-if hf_token:
-    try:
-        from huggingface_hub import login
-        login(token=hf_token, add_to_git_credential=False)
-        print("[clonecinema-flux-redux] ✅ Autenticado en Hugging Face")
-    except Exception as e:
-        print(f"[clonecinema-flux-redux] Nota de auth HF: {e}")
-
-# Referencias visuales en Base64
-char_b64 = PAYLOAD.get("character_image_b64")
-loc_b64 = PAYLOAD.get("location_image_b64")
-prop_b64 = PAYLOAD.get("prop_image_b64")
-init_b64 = PAYLOAD.get("init_image_b64")
-
-
-def decode_image(b64_str: str | None) -> Image.Image | None:
-    if not b64_str:
+def decode_image(b64_or_url: str | None) -> Image.Image | None:
+    if not b64_or_url or not isinstance(b64_or_url, str):
+        return None
+    s = b64_or_url.strip()
+    if not s:
         return None
     try:
-        raw = base64.b64decode(b64_str)
-        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        if s.startswith("http://") or s.startswith("https://"):
+            req = urllib.request.Request(s, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                img = Image.open(io.BytesIO(resp.read()))
+        else:
+            if s.startswith("data:") and "," in s:
+                s = s.split(",", 1)[1]
+            img = Image.open(io.BytesIO(base64.b64decode(s)))
+        return img.convert("RGB")
+    except Exception as e:
+        print(f"[clonecinema-multiref] Aviso decodificando referencia: {e}")
+        return None
+
+
+def is_same_image(a_ref: str | None, b_ref: str | None, a_img: Image.Image | None, b_img: Image.Image | None) -> bool:
+    if not a_img or not b_img:
+        return False
+    if a_ref and b_ref and a_ref.strip() == b_ref.strip():
+        return True
+    try:
+        ta = np.array(a_img.resize((32, 32))).astype(np.float32)
+        tb = np.array(b_img.resize((32, 32))).astype(np.float32)
+        return float(np.abs(ta - tb).mean()) < 8.0
+    except Exception:
+        return False
+
+
+def resize_reference(img: Image.Image, max_side: int = 768) -> Image.Image:
+    w, h = img.size
+    if max(w, h) <= max_side:
         return img
-    except Exception as e:
-        print(f"[clonecinema-flux-redux] Error decodificando imagen base64: {e}")
-        return None
+    scale = max_side / float(max(w, h))
+    return img.resize((max(64, int(w * scale)), max(64, int(h * scale))), Image.Resampling.LANCZOS)
+
+
+def run_omnigen2(
+    prompt: str,
+    negative_prompt: str,
+    input_images: list[Image.Image],
+    width: int,
+    height: int,
+    steps: int,
+    text_guidance: float,
+    image_guidance: float,
+    seed: int,
+) -> Image.Image:
+    from diffusers import OmniGen2Pipeline
+
+    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
+    print(f"[clonecinema-multiref] Cargando OmniGen2/OmniGen2 (dtype={dtype}, refs={len(input_images)})...")
+    t0 = time.time()
+    pipe = OmniGen2Pipeline.from_pretrained(
+        "OmniGen2/OmniGen2",
+        torch_dtype=dtype,
+    )
+    pipe.enable_model_cpu_offload()
+    print(f"[clonecinema-multiref] OmniGen2 cargado en {round(time.time() - t0, 1)}s")
+
+    gen_device = "cuda" if torch.cuda.is_available() else "cpu"
+    generator = torch.Generator(device=gen_device).manual_seed(seed)
+
+    print(f"[clonecinema-multiref] Generando con OmniGen2 ({width}x{height}, steps={steps}, text_cfg={text_guidance}, img_cfg={image_guidance})...")
+    result = pipe(
+        prompt=prompt,
+        input_images=input_images if input_images else None,
+        width=width,
+        height=height,
+        num_inference_steps=steps,
+        text_guidance_scale=text_guidance,
+        image_guidance_scale=image_guidance,
+        negative_prompt=negative_prompt,
+        generator=generator,
+    ).images[0]
+
+    del pipe
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return result
+
+
+def run_flux_kontext_4bit(
+    prompt: str,
+    primary_image: Image.Image,
+    width: int,
+    height: int,
+    steps: int,
+    seed: int,
+    hf_token: str | None,
+) -> Image.Image:
+    try:
+        import bitsandbytes  # noqa: F401
+    except ImportError:
+        print("[clonecinema-multiref] Instalando bitsandbytes para FLUX.1-Kontext 4-bit...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "bitsandbytes", "-q"], check=True)
+
+    from diffusers import (
+        BitsAndBytesConfig as DiffusersBitsAndBytesConfig,
+        FluxKontextPipeline,
+        FluxTransformer2DModel,
+    )
+
+    compute_dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
+    model_id = "black-forest-labs/FLUX.1-Kontext-dev"
+    print(f"[clonecinema-multiref] Cargando {model_id} cuantizado en 4-bit NF4 ({compute_dtype})...")
+
+    quant_cfg = DiffusersBitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=compute_dtype,
+    )
+    transformer = FluxTransformer2DModel.from_pretrained(
+        model_id,
+        subfolder="transformer",
+        quantization_config=quant_cfg,
+        torch_dtype=compute_dtype,
+        token=hf_token,
+    )
+    pipe = FluxKontextPipeline.from_pretrained(
+        model_id,
+        transformer=transformer,
+        torch_dtype=compute_dtype,
+        token=hf_token,
+    )
+    pipe.enable_model_cpu_offload()
+
+    generator = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
+    ref_fit = ImageOps.fit(primary_image, (width, height), Image.Resampling.LANCZOS)
+    result = pipe(
+        image=ref_fit,
+        prompt=prompt,
+        width=width,
+        height=height,
+        guidance_scale=2.5,
+        num_inference_steps=steps,
+        generator=generator,
+    ).images[0]
+
+    del pipe, transformer
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return result
 
 
 def main() -> None:
-    global steps, guidance_scale, model_variant
     t_start = time.time()
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
+    job_id = str(PAYLOAD.get("job_id") or "multiref_keyframe")
+    engine = str(PAYLOAD.get("engine") or "omnigen2").lower()
+    raw_prompt = str(PAYLOAD.get("prompt") or DEFAULT_PAYLOAD["prompt"]).strip()
+    negative_prompt = str(PAYLOAD.get("negative_prompt") or DEFAULT_PAYLOAD["negative_prompt"]).strip()
+    aspect_ratio = str(PAYLOAD.get("aspect_ratio") or "9:16")
+    width, height = RATIOS.get(aspect_ratio, (768, 1280))
+    steps = int(PAYLOAD.get("steps") or 28)
+    text_guidance = float(PAYLOAD.get("text_guidance_scale") or 5.0)
+    image_guidance = float(PAYLOAD.get("image_guidance_scale") or 2.0)
+    seed = int(PAYLOAD.get("seed") or (int(time.time()) % 100000))
+    hf_token = PAYLOAD.get("hf_token") or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN")
 
-    print("=" * 65)
-    print(f"[clonecinema-flux-redux] INICIANDO MOTOR FLUX.1 + REDUX MULTI-REFERENCE")
-    print(f"[clonecinema-flux-redux] Job ID: {job_id}")
-    print(f"[clonecinema-flux-redux] Variante: FLUX.1-{model_variant} | Steps: {steps} | Guidance: {guidance_scale}")
-    print(f"[clonecinema-flux-redux] Dimensiones: {width}x{height} ({aspect_ratio}) | Seed: {seed}")
-    print(f"[clonecinema-flux-redux] Prompt: {prompt[:120]}...")
-    print("=" * 65)
+    char_ref = PAYLOAD.get("character_image_b64")
+    loc_ref = PAYLOAD.get("location_image_b64")
+    prop_ref = PAYLOAD.get("prop_image_b64")
+    init_ref = PAYLOAD.get("init_image_b64")
 
-    char_img = decode_image(char_b64)
-    loc_img = decode_image(loc_b64)
-    prop_img = decode_image(prop_b64)
-    direct_init = decode_image(init_b64)
+    char_img = decode_image(char_ref)
+    loc_img = decode_image(loc_ref)
+    prop_img = decode_image(prop_ref)
+    init_img = decode_image(init_ref)
 
-    ref_items = []
-    # (imagen, etiqueta, peso_por_defecto)
-    if char_img:
-        ref_items.append((char_img, "Actor", 0.50))
-    if loc_img:
-        ref_items.append((loc_img, "Set", 0.30))
-    if prop_img:
-        ref_items.append((prop_img, "Prop", 0.20))
-    if not ref_items and direct_init:
-        ref_items.append((direct_init, "InitDirect", 1.0))
+    prop_dup = is_same_image(char_ref, prop_ref, char_img, prop_img)
+    if prop_dup:
+        prop_img = None
 
-    has_redux_refs = len(ref_items) > 0
-    print(f"[clonecinema-flux-redux] Referencias visuales activas: {len(ref_items)} ({', '.join(t[1] for t in ref_items) if ref_items else 'Ninguna - T2I'})")
+    print("=" * 68)
+    print(f"[clonecinema-multiref] MOTOR MULTI-REFERENCIA GENERATIVO (Engine: {engine})")
+    print(f"[clonecinema-multiref] Job ID: {job_id} | {width}x{height} ({aspect_ratio}) | Steps: {steps} | Seed: {seed}")
+    print(f"[clonecinema-multiref] Referencias: Actor={bool(char_img)}, Set={bool(loc_img)}, Prop={bool(prop_img)} (dup={prop_dup})")
+    print(f"[clonecinema-multiref] Prompt base: {raw_prompt[:160]}...")
+    print("=" * 68)
 
-    redux_prior_output = None
+    # Construir lista ordenada de referencias e instrucciones explicitas <|image_k|> para OmniGen2
+    input_images: list[Image.Image] = []
+    directive_parts: list[str] = []
 
-    # PASO 1: Extracción de embeddings si hay referencias
-    if has_redux_refs:
-        print("[clonecinema-flux-redux] 🔮 Cargando FluxPriorReduxPipeline para extracción de embeddings...")
-        t_redux_start = time.time()
-        try:
-            prior_redux = FluxPriorReduxPipeline.from_pretrained(
-                "black-forest-labs/FLUX.1-Redux-dev",
-                token=hf_token,
-                torch_dtype=dtype
-            ).to(device)
-
-            # Normalizar pesos
-            total_weight = sum(w for _, _, w in ref_items)
-            norm_refs = [(img, label, w / total_weight) for img, label, w in ref_items]
-
-            acc_prompt_embeds = None
-            acc_pooled_embeds = None
-
-            for img, label, weight in norm_refs:
-                print(f"[clonecinema-flux-redux] 📸 Extrayendo features de {label} (peso: {weight:.2f})...")
-                # Redux espera imágenes centradas / redimensionadas
-                fit_img = ImageOps.fit(img, (512, 512), Image.Resampling.LANCZOS)
-                out = prior_redux(fit_img)
-                p_emb = out.prompt_embeds * weight
-                pooled_emb = out.pooled_prompt_embeds * weight
-
-                if acc_prompt_embeds is None:
-                    acc_prompt_embeds = p_emb
-                    acc_pooled_embeds = pooled_emb
-                else:
-                    acc_prompt_embeds = acc_prompt_embeds + p_emb
-                    acc_pooled_embeds = acc_pooled_embeds + pooled_emb
-
-            redux_prior_output = {
-                "prompt_embeds": acc_prompt_embeds,
-                "pooled_prompt_embeds": acc_pooled_embeds
-            }
-            print(f"[clonecinema-flux-redux] ✅ Fusión latente completada con éxito en {round(time.time() - t_redux_start, 2)}s")
-
-            # Liberar memoria de Redux Prior para dar todo el VRAM al Transformer
-            del prior_redux
-            torch.cuda.empty_cache()
-            gc.collect()
-
-        except Exception as e:
-            print(f"[clonecinema-flux-redux] ⚠️ Advertencia en Redux Prior: {e}. Continuando con T2I enriquecido.")
-            redux_prior_output = None
-
-    # PASO 2: Carga de FLUX.1 Base Pipeline
-    t_model_start = time.time()
-    repo_id = "black-forest-labs/FLUX.1-schnell" if model_variant == "schnell" else "black-forest-labs/FLUX.1-dev"
-    print(f"[clonecinema-flux-redux] ⚡ Cargando modelo base {repo_id} con CPU Offload...")
-
-    try:
-        pipe = FluxPipeline.from_pretrained(
-            repo_id,
-            token=hf_token,
-            torch_dtype=dtype
+    if char_img is not None:
+        input_images.append(resize_reference(char_img))
+        idx = len(input_images)
+        directive_parts.append(
+            f"Keep the exact person, face, smile, hair, skin tone and body proportions of the person in <img><|image_{idx}|></img>."
         )
-    except Exception as e:
-        if model_variant == "dev":
-            print(f"[clonecinema-flux-redux] Falló carga de {repo_id} ({e}). Haciendo fallback a FLUX.1-schnell...")
-            repo_id = "black-forest-labs/FLUX.1-schnell"
-            steps = 4
-            guidance_scale = 0.0
-            pipe = FluxPipeline.from_pretrained(repo_id, token=hf_token, torch_dtype=dtype)
-        else:
-            raise e
+    elif init_img is not None:
+        input_images.append(resize_reference(init_img))
+        idx = len(input_images)
+        directive_parts.append(f"Use <img><|image_{idx}|></img> as primary visual subject reference.")
 
-    # Habilitar CPU Offload para entrar perfecto en los 16 GB de VRAM de Kaggle
-    pipe.enable_model_cpu_offload()
-    print(f"[clonecinema-flux-redux] ✅ FLUX.1 listo en {round(time.time() - t_model_start, 2)}s")
+    if loc_img is not None:
+        input_images.append(resize_reference(loc_img))
+        idx = len(input_images)
+        directive_parts.append(
+            f"Place the subject naturally inside the scene, architecture and lighting of <img><|image_{idx}|></img> with realistic ground shadows."
+        )
 
-    # PASO 3: Generación
-    t_infer_start = time.time()
-    generator = torch.Generator("cuda").manual_seed(seed) if device == "cuda" else torch.Generator().manual_seed(seed)
+    if prop_img is not None:
+        input_images.append(resize_reference(prop_img))
+        idx = len(input_images)
+        directive_parts.append(
+            f"Ensure the subject is wearing or naturally interacting with the exact garment/object from <img><|image_{idx}|></img>."
+        )
 
-    print(f"[clonecinema-flux-redux] 🎨 Generando imagen ({steps} steps)...")
-    gen_kwargs = {
-        "prompt": prompt,
-        "width": width,
-        "height": height,
-        "num_inference_steps": steps,
-        "guidance_scale": guidance_scale,
-        "generator": generator
-    }
+    composed_prompt = " ".join(directive_parts + [raw_prompt]).strip()
+    used_engine = engine
+    out_img: Image.Image | None = None
 
-    if redux_prior_output:
-        gen_kwargs["prompt_embeds"] = redux_prior_output["prompt_embeds"]
-        gen_kwargs["pooled_prompt_embeds"] = redux_prior_output["pooled_prompt_embeds"]
+    if engine == "flux_kontext" and hf_token and len(input_images) >= 1:
+        try:
+            out_img = run_flux_kontext_4bit(
+                prompt=raw_prompt,
+                primary_image=input_images[0],
+                width=width,
+                height=height,
+                steps=steps,
+                seed=seed,
+                hf_token=hf_token,
+            )
+            used_engine = "flux_kontext_4bit"
+        except Exception as fk_err:
+            print(f"[clonecinema-multiref] Aviso FLUX.1-Kontext ({fk_err}). Usando OmniGen2...")
+            out_img = None
 
-    output = pipe(**gen_kwargs)
-    result_image = output.images[0]
-    t_infer_elapsed = round(time.time() - t_infer_start, 2)
+    if out_img is None:
+        out_img = run_omnigen2(
+            prompt=composed_prompt,
+            negative_prompt=negative_prompt,
+            input_images=input_images,
+            width=width,
+            height=height,
+            steps=steps,
+            text_guidance=text_guidance,
+            image_guidance=image_guidance,
+            seed=seed,
+        )
+        used_engine = "omnigen2"
 
-    # PASO 4: Guardado de Artefacto y Metadatos
-    result_image.save(OUTPUT_FILE, format="PNG")
-    print(f"[clonecinema-flux-redux] ✅ Imagen guardada en {OUTPUT_FILE} ({t_infer_elapsed}s)")
+    out_img.save(OUTPUT_FILE, format="PNG")
+    t_total = round(time.time() - t_start, 2)
 
     meta = {
         "job_id": job_id,
-        "prompt": prompt,
-        "model": repo_id,
+        "engine": used_engine,
+        "prompt": composed_prompt,
         "aspect_ratio": aspect_ratio,
         "width": width,
         "height": height,
         "seed": seed,
-        "mode": "flux_redux_multiref" if redux_prior_output else "flux_t2i",
-        "reference_count": len(ref_items),
-        "seconds": t_infer_elapsed,
-        "status": "done"
+        "reference_count": len(input_images),
+        "seconds": t_total,
+        "status": "done",
     }
+    with open(READY_FILE, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2)
 
-    with open(READY_FILE, "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
-
-    t_total = round(time.time() - t_start, 2)
-    print("=" * 65)
-    print(f"[clonecinema-flux-redux] 🚀 Finalizado con éxito en {t_total}s totales.")
-    print("=" * 65)
+    print("=" * 68)
+    print(f"[clonecinema-multiref] ✅ Completado en {t_total}s con {used_engine} -> {OUTPUT_FILE}")
+    print("=" * 68)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,6 @@
 import { randomUUID } from "crypto";
+import fs from "fs";
+import path from "path";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
 
@@ -650,7 +652,7 @@ if __name__ == "__main__":
 
 function getSupabaseAdmin() {
   if (typeof (globalThis as any).WebSocket === "undefined") {
-    (globalThis as any).WebSocket = class {};
+    (globalThis as any).WebSocket = class { };
   }
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
   const key =
@@ -718,7 +720,17 @@ export default async function handler(req: any, res: any) {
       return res.status(405).json({ error: "Method not allowed" });
     }
 
-    const { prompt, aspectRatio, references, strength, count, negativePrompt, negative_prompt, mode } = req.body || {};
+    const {
+      prompt,
+      aspectRatio,
+      references,
+      strength,
+      count,
+      negativePrompt,
+      negative_prompt,
+      mode,
+      engineMode,
+    } = req.body || {};
     if (!prompt || typeof prompt !== "string") {
       return res.status(400).json({ error: "Falta el prompt de la imagen." });
     }
@@ -752,9 +764,39 @@ export default async function handler(req: any, res: any) {
       processReferenceImage(references?.prop, supabase),
     ]);
 
+    // 🧠 DIRECTOR INTELIGENTE DE CLONECINEMA:
+    // Decide automáticamente entre:
+    // - Etapa 1 Catálogo Exacto (RMBG-1.4 + Light-Wrap en clonecinema-flux-image): 0% alteración de prenda/producto.
+    // - Motor Multi-Referencia Generativo (OmniGen2 / FLUX.1 Kontext en clonecinema-flux-1-redux-multi-reference):
+    //   cuando el usuario pide re-posar a la actriz, cambiar vestuario o sostener props nuevos.
+    const requestedEngine = typeof engineMode === "string" ? engineMode.toLowerCase() : "auto";
+    const hasSubjectRef = Boolean(charRef || propRef);
+    const wantsCreativeReposeOrOutfit =
+      /\b(sentad[ao]|sitting|seated|recostad[ao]|acostad[ao]|traje de ba[ñn]o|bikini|swimsuit|swimwear|piscina|poolside|swimming pool|sof[aá]|couch|sosteniendo|holding|copa|vino|wine glass|taza|bebiendo|drinking|cambiando ropa|otro vestuario|new outfit|otra pose|different pose|saltando|jumping)\b/i.test(
+        prompt
+      );
+
+    const useMultiRefCreative =
+      numCount === 1 &&
+      (requestedEngine === "multiref_creative" ||
+        requestedEngine === "omnigen2" ||
+        requestedEngine === "flux_kontext" ||
+        (requestedEngine === "auto" && hasSubjectRef && wantsCreativeReposeOrOutfit));
+
+    const multiRefScriptPath = path.join(process.cwd(), "kaggle", "flux_redux", "main.py");
+    const canRunMultiRefKernel = useMultiRefCreative && fs.existsSync(multiRefScriptPath);
+
+    const targetSlug = canRunMultiRefKernel
+      ? "wilycol/clonecinema-flux-1-redux-multi-reference"
+      : "wilycol/clonecinema-flux-image";
+    const targetTitle = canRunMultiRefKernel
+      ? "CloneCinema FLUX.1 Redux Multi-Reference"
+      : "CloneCinema Flux image";
+
     const payload = {
       job_id: jobId,
       count: numCount,
+      engine: requestedEngine === "flux_kontext" ? "flux_kontext" : "omnigen2",
       prompt: enrichedPrompt,
       negative_prompt: resolvedNegative,
       aspect_ratio: aspectRatio || "16:9",
@@ -763,24 +805,32 @@ export default async function handler(req: any, res: any) {
       prop_image_b64: propRef,
       strength: typeof strength === "number" ? strength : 0.65,
       mode: typeof mode === "string" ? mode : "clone",
+      hf_token: process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || undefined,
       seed: Math.floor(Math.random() * 100000),
     };
 
     const payloadB64 = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64");
-    const scriptWithPayload = FLUX_IMAGE_TEMPLATE.replace("__PAYLOAD_B64__", payloadB64);
+    const baseScript = canRunMultiRefKernel
+      ? fs.readFileSync(multiRefScriptPath, "utf-8")
+      : FLUX_IMAGE_TEMPLATE;
+    const scriptWithPayload = baseScript.replace("__PAYLOAD_B64__", payloadB64);
 
-    console.log(`[Kaggle Submit] Enviando tarea ${jobId} (variaciones: ${numCount}) a wilycol/clonecinema-flux-image...`);
+    const routedEngineLabel = canRunMultiRefKernel
+      ? (requestedEngine === "flux_kontext" ? "flux_kontext_4bit" : "omnigen2_multiref")
+      : (mode === "ad" && locRef && hasSubjectRef ? "studio_ad_rmbg14" : "playground_v25");
+
+    console.log(
+      `[Director Router] Job ${jobId} -> ${targetSlug} (engine=${routedEngineLabel}, requested=${requestedEngine}, mode=${mode})`
+    );
     const { versionNumber } = await pushKaggleScript({
-      slug: "wilycol/clonecinema-flux-image",
-      title: "CloneCinema Flux image",
+      slug: targetSlug,
+      title: targetTitle,
       text: scriptWithPayload,
       enableGpu: true,
     });
-    console.log(`[Kaggle Submit] Versión ${versionNumber} en ejecución en GPU.`);
+    console.log(`[Kaggle Submit] Versión ${versionNumber} en ejecución en GPU (${targetSlug}).`);
 
-    const kernelRefWithVersion = versionNumber
-      ? `wilycol/clonecinema-flux-image@${versionNumber}`
-      : "wilycol/clonecinema-flux-image";
+    const kernelRefWithVersion = versionNumber ? `${targetSlug}@${versionNumber}` : targetSlug;
 
     const { error: insertErr } = await supabase.from("ai_jobs").insert({
       id: jobId,
@@ -800,6 +850,8 @@ export default async function handler(req: any, res: any) {
       success: true,
       jobId,
       provider: "kaggle",
+      engine: routedEngineLabel,
+      kernelRef: kernelRefWithVersion,
       kernelVersion: versionNumber,
     });
   } catch (err: any) {

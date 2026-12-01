@@ -197,6 +197,7 @@ export interface PublishKit {
   coverPrompt: string;
   coverUrl?: string;
   masterVideoUrl?: string;
+  masterShotsHash?: string;
 }
 
 export interface SourceMeta {

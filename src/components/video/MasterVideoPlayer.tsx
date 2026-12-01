@@ -36,17 +36,34 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
 
-  const masterVideoUrl =
-    project.masterVideoUrl ||
+  // Firma única de los videos actualmente renderizados en los planos del proyecto
+  const currentShotsHash = React.useMemo(
+    () => shots.map((s) => (s.videoUrl || "").trim()).join("|"),
+    [shots]
+  );
+
+  const rawMasterUrl =
     project.publish?.masterVideoUrl ||
-    (project.id === "prj-6a8kocb"
-      ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_fashion_runway_2025_master_final.mp4"
-      : project.id === "prj-7tegh8l"
+    project.masterVideoUrl ||
+    (project.id === "prj-7tegh8l"
       ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4"
       : project.id === "prj-radar-social"
       ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
       : null);
-  const [playMasterVideo, setPlayMasterVideo] = useState(!!masterVideoUrl);
+
+  const savedMasterHash = project.publish?.masterShotsHash;
+  // El master ensamblado solo se usa si corresponde exactamente a los planos actuales en Render
+  const isMasterFresh = Boolean(
+    rawMasterUrl &&
+      (!savedMasterHash || savedMasterHash === currentShotsHash)
+  );
+  const masterVideoUrl = isMasterFresh ? rawMasterUrl : null;
+  const [playMasterVideo, setPlayMasterVideo] = useState(Boolean(masterVideoUrl));
+
+  // Sincronizar automáticamente si cambia el master o si se re-renderizó algún plano
+  useEffect(() => {
+    setPlayMasterVideo(Boolean(masterVideoUrl));
+  }, [masterVideoUrl, currentShotsHash]);
 
   // Referencias a elementos multimedia
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -290,42 +307,25 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
   const isVertical = project.format === "9:16";
   const isSquare = project.format === "1:1";
 
-  // Función para exportar video compuesto mediante descarga directa o render
+  // Función para exportar el Video Master real (sincronizado con los planos actuales en Render)
   const handleExportComposedVideo = async () => {
     if (exporting) return;
     setExporting(true);
-    setExportProgress(0);
+    setExportProgress(5);
+
+    const safeBaseName = (project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
     try {
-      // Simular render de exportación progresiva del master
-      const totalSteps = 100;
-      for (let i = 0; i <= totalSteps; i += 4) {
-        await new Promise((r) => setTimeout(r, 15));
-        setExportProgress(i);
-      }
-
-      // Descargar el video master completo unificado
-      const targetMasterVideo =
-        masterVideoUrl ||
-        project.masterVideoUrl ||
-        (project as any).publish?.masterVideoUrl ||
-        (project.id === "prj-6a8kocb"
-          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_fashion_runway_2025_master_final.mp4"
-          : project.id === "prj-7tegh8l"
-          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4"
-          : project.id === "prj-radar-social"
-          ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
-          : currentShot?.videoUrl ||
-            shots.find((s) => s.videoUrl)?.videoUrl ||
-            null);
-
-      if (targetMasterVideo) {
-        const filename = `${(project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-")}_master_final.mp4`;
+      // 1. Si el Master ensamblado en servidor coincide 100% con los videos actuales de Render, descarga directa MP4
+      if (isMasterFresh && masterVideoUrl) {
+        setExportProgress(35);
+        const filename = `${safeBaseName}_master_final.mp4`;
         try {
-          // Descarga directa como archivo MP4 en disco evitando abrir pestañas intermedias
-          const res = await fetch(`${targetMasterVideo}?v=${Date.now()}`);
+          const res = await fetch(`${masterVideoUrl}?v=${Date.now()}`);
           if (res.ok) {
+            setExportProgress(80);
             const blob = await res.blob();
+            setExportProgress(100);
             const blobUrl = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = blobUrl;
@@ -337,20 +337,187 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
             return;
           }
         } catch (e) {
-          console.warn("Direct blob download failed, falling back to window open / anchor", e);
+          console.warn("Direct blob download failed, falling back to anchor", e);
         }
 
         const a = document.createElement("a");
-        a.href = `${targetMasterVideo}?v=${Date.now()}`;
+        a.href = `${masterVideoUrl}?v=${Date.now()}`;
         a.download = filename;
         a.target = "_blank";
         a.rel = "noreferrer";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-      } else {
-        alert("Aún no hay clips de video disponibles para descargar. Renderiza al menos un plano en la pestaña Render.");
+        return;
       }
+
+      // 2. Composición en vivo real en el navegador con TODOS los planos renderizados actuales + audios
+      const renderedShots = shots.filter((s) => !!s.videoUrl);
+      if (renderedShots.length === 0) {
+        alert("Aún no hay clips de video disponibles para descargar. Renderiza al menos un plano en la pestaña Render.");
+        return;
+      }
+
+      // Si solo hay 1 plano renderizado y no hay audio separado, descargarlo directamente como MP4
+      if (renderedShots.length === 1 && !project.audio?.narrationUrl && !project.audio?.musicUrl) {
+        const res = await fetch(`${renderedShots[0].videoUrl}?v=${Date.now()}`);
+        if (res.ok) {
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = blobUrl;
+          a.download = `${safeBaseName}_plano_1.mp4`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+          return;
+        }
+      }
+
+      // Ensamblaje en vivo Canvas + AudioContext + MediaRecorder (siempre refleja los planos actuales de Render)
+      const canvas = document.createElement("canvas");
+      canvas.width = isVertical ? 480 : isSquare ? 640 : 832;
+      canvas.height = isVertical ? 832 : isSquare ? 640 : 480;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D no disponible");
+
+      const stream = canvas.captureStream(24);
+      let audioCtx: AudioContext | null = null;
+      const activeAudioSources: HTMLAudioElement[] = [];
+
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx && (project.audio?.narrationUrl || project.audio?.musicUrl)) {
+          audioCtx = new AudioCtx();
+          const dest = audioCtx.createMediaStreamDestination();
+
+          if (project.audio?.narrationUrl) {
+            const voiceEl = new Audio();
+            voiceEl.crossOrigin = "anonymous";
+            voiceEl.src = project.audio.narrationUrl;
+            const voiceSrc = audioCtx.createMediaElementSource(voiceEl);
+            const voiceGain = audioCtx.createGain();
+            voiceGain.gain.value = voiceVolume;
+            voiceSrc.connect(voiceGain).connect(dest);
+            activeAudioSources.push(voiceEl);
+          }
+
+          if (project.audio?.musicUrl) {
+            const musicEl = new Audio();
+            musicEl.crossOrigin = "anonymous";
+            musicEl.src = project.audio.musicUrl;
+            musicEl.loop = true;
+            const musicSrc = audioCtx.createMediaElementSource(musicEl);
+            const musicGain = audioCtx.createGain();
+            musicGain.gain.value = musicVolume;
+            musicSrc.connect(musicGain).connect(dest);
+            activeAudioSources.push(musicEl);
+          }
+
+          dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+        }
+      } catch (audioErr) {
+        console.warn("Audio mix skipped in browser recorder:", audioErr);
+      }
+
+      const preferredMime =
+        MediaRecorder.isTypeSupported("video/mp4;codecs=avc1,mp4a.40.2")
+          ? "video/mp4;codecs=avc1,mp4a.40.2"
+          : MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+          ? "video/webm;codecs=vp9,opus"
+          : "video/webm";
+
+      const recorder = new MediaRecorder(stream, {
+        mimeType: preferredMime,
+        videoBitsPerSecond: 2_800_000,
+      });
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const recordingDone = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: preferredMime }));
+      });
+
+      recorder.start(250);
+      for (const aEl of activeAudioSources) {
+        void aEl.play().catch(() => {});
+      }
+
+      const offVideo = document.createElement("video");
+      offVideo.crossOrigin = "anonymous";
+      offVideo.muted = true;
+      offVideo.playsInline = true;
+
+      for (let idx = 0; idx < renderedShots.length; idx++) {
+        const s = renderedShots[idx];
+        const basePct = Math.round((idx / renderedShots.length) * 92);
+        setExportProgress(Math.max(5, basePct));
+
+        await new Promise<void>((resolve) => {
+          let rafId = 0;
+          const cleanup = () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            offVideo.onended = null;
+            offVideo.onerror = null;
+          };
+
+          const drawFrame = () => {
+            if (offVideo.ended || offVideo.paused) return;
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            if (offVideo.videoWidth > 0 && offVideo.videoHeight > 0) {
+              const scale = Math.max(canvas.width / offVideo.videoWidth, canvas.height / offVideo.videoHeight);
+              const dw = offVideo.videoWidth * scale;
+              const dh = offVideo.videoHeight * scale;
+              ctx.drawImage(offVideo, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+            }
+            rafId = requestAnimationFrame(drawFrame);
+          };
+
+          offVideo.onended = () => {
+            cleanup();
+            resolve();
+          };
+          offVideo.onerror = () => {
+            cleanup();
+            resolve();
+          };
+          offVideo.onloadeddata = () => {
+            offVideo
+              .play()
+              .then(() => drawFrame())
+              .catch(() => {
+                cleanup();
+                resolve();
+              });
+          };
+          offVideo.src = `${s.videoUrl}?v=${Date.now()}`;
+          offVideo.load();
+        });
+      }
+
+      for (const aEl of activeAudioSources) {
+        aEl.pause();
+      }
+      recorder.stop();
+      const finalBlob = await recordingDone;
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+      }
+      setExportProgress(100);
+
+      const ext = preferredMime.includes("mp4") ? "mp4" : "webm";
+      const blobUrl = URL.createObjectURL(finalBlob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `${safeBaseName}_master_live.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
     } finally {
       setExporting(false);
       setExportProgress(0);

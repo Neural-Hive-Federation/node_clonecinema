@@ -29,6 +29,7 @@ export function StoryboardTab({
   const abortBulkRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [useMultiref, setUseMultiref] = useState(true);
+  const [engineMode, setEngineMode] = useState<"auto" | "studio_exact" | "multiref_creative">("auto");
   const [lightbox, setLightbox] = useState<{ src: string; title: string; subtitle?: string } | null>(null);
   const { openPaywall, refreshAccount, costs } = useSession();
 
@@ -180,7 +181,8 @@ export function StoryboardTab({
         undefined,
         undefined,
         true,
-        project.mode
+        project.mode,
+        engineMode
       );
       updateShot(shot.id, { imageUrl, imageSource: "ai_composed" });
       void refreshAccount();
@@ -246,7 +248,8 @@ export function StoryboardTab({
           (st) => setBulkJobStatus(st),
           undefined,
           true,
-          project.mode
+          project.mode,
+          engineMode
         );
         updateShot(currentShot.id, { imageUrl, imageSource: "ai_composed" });
         void refreshAccount();
@@ -307,6 +310,17 @@ export function StoryboardTab({
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={engineMode}
+                onChange={(e) => setEngineMode(e.target.value as any)}
+                title="Selector de Motor del Director IA: Auto elige entre Catálogo Exacto (RMBG-1.4) y Multi-Ref Creativo (OmniGen2 / FLUX Kontext)"
+                className="rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 outline-none hover:border-signal/60 cursor-pointer"
+              >
+                <option value="auto" className="bg-zinc-900">🧠 Director Auto (Inteligente)</option>
+                <option value="studio_exact" className="bg-zinc-900">🎯 Catálogo Exacto (RMBG-1.4)</option>
+                <option value="multiref_creative" className="bg-zinc-900">✨ Multi-Ref Creativo (OmniGen2)</option>
+              </select>
+
               <span className="text-[10.5px] text-zinc-500">{costs.image} crédito / keyframe</span>
 
               {/* Botón Selector de Lote Personalizado */}
