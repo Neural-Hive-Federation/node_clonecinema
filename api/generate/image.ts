@@ -280,14 +280,14 @@ def extract_subject_rgba(img: Image.Image) -> Image.Image:
             return rgb_img.convert("RGBA")
 
     alpha = np.array(mask_l).astype(np.float32)
-    # Limpiar ruido de fondo y eliminar stickers flotantes
-    alpha = np.where(alpha < 28, 0.0, alpha)
-    alpha = np.where(alpha > 230, 255.0, alpha)
+    # Limpiar ruido de fondo, eliminar halo claro del cuarto original y borrar stickers flotantes
+    alpha = np.where(alpha < 48, 0.0, alpha)
+    alpha = np.where(alpha > 218, 255.0, alpha)
     alpha = keep_largest_component(alpha)
     alpha_img = Image.fromarray(alpha.astype(np.uint8), mode="L")
-    # Ligera erosion anti-halo + suavizado organico
+    # Erosion quirurgica de 1px anti-fringe + suavizado ultra-fino (0.5px) sin halo brumoso
     alpha_img = alpha_img.filter(ImageFilter.MinFilter(3))
-    alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(0.9))
+    alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(0.5))
 
     cutout = rgb_img.convert("RGBA")
     cutout.putalpha(alpha_img)
@@ -352,16 +352,18 @@ def studio_compose_ad_scene(
     char_img: Image.Image | None,
     prop_img: Image.Image | None,
     prop_is_duplicate: bool = False
-) -> tuple[Image.Image, Image.Image]:
+) -> tuple[Image.Image, Image.Image, Image.Image]:
     """
-    ETAPA 1 — Compositor Profesional de Escena para Anuncios:
+    ETAPA 1 — Compositor Profesional de Escena para Anuncios (Precision Editorial):
     1. Monta el Set real en resolucion objetivo.
     2. Extrae limpiamente al Actor+Vestuario sin su fondo original.
-    3. Calcula anclaje geometrico inteligente (borde inferior si viene recortado, o suelo + sombra si es cuerpo completo).
-    4. Armoniza iluminacion ambiental y genera mascara protectora del sujeto.
+    3. Calcula anclaje geometrico + sombra de contacto en el piso.
+    4. Aplica Light-Wrap / Edge Despill de 2px en el borde para cero halo blanco.
+    5. Devuelve (composite_rgb, subject_mask_canvas, bg_with_shadows_rgb).
     """
     bg_rgba = ImageOps.fit(loc_img.convert("RGBA"), (target_width, target_height), Image.Resampling.LANCZOS)
     canvas = bg_rgba.copy()
+    bg_with_shadows = bg_rgba.convert("RGB")
     subject_mask_canvas = Image.new("L", (target_width, target_height), 0)
 
     primary_img = char_img if char_img is not None else prop_img
@@ -388,31 +390,50 @@ def studio_compose_ad_scene(
 
         pos_x = (target_width - new_w) // 2
         if touches_bottom:
-            # Si la foto fuente cortaba tobillos/piernas, anclar al ras inferior para no flotar
             pos_y = target_height - new_h
         else:
-            # Cuerpo completo con pies: plantar sobre el suelo de la pasarela + sombra de contacto
             floor_y = int(target_height * 0.94)
             pos_y = max(int(target_height * 0.08), floor_y - new_h)
 
+            # Doble sombra de contacto editorial: nucleo oscuro bajo suelas + penumbra suave
             shadow_layer = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
             draw = ImageDraw.Draw(shadow_layer)
-            sh_w = int(new_w * 0.62)
-            sh_h = max(14, int(target_height * 0.024))
+            sh_w = int(new_w * 0.56)
+            sh_h = max(12, int(target_height * 0.020))
             cx = pos_x + new_w // 2
-            cy = pos_y + new_h - int(sh_h * 0.25)
-            draw.ellipse([cx - sh_w // 2, cy - sh_h // 2, cx + sh_w // 2, cy + sh_h // 2], fill=(0, 0, 0, 145))
-            shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(14))
+            cy = pos_y + new_h - int(sh_h * 0.2)
+            draw.ellipse([cx - sh_w // 2, cy - sh_h // 2, cx + sh_w // 2, cy + sh_h // 2], fill=(0, 0, 0, 170))
+            shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(12))
             canvas = Image.alpha_composite(canvas, shadow_layer)
 
-        # Sombra ambiental muy suave detras del contorno para profundidad 3D
+        # Sombra ambiental suave detras del contorno para profundidad 3D
         ambient_shadow = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
-        sil_alpha = cutout_resized.split()[3].point(lambda p: int(p * 0.28))
+        sil_alpha = cutout_resized.split()[3].point(lambda p: int(p * 0.24))
         sil_black = Image.new("RGBA", cutout_resized.size, (0, 0, 0, 255))
         sil_black.putalpha(sil_alpha)
-        ambient_shadow.paste(sil_black, (pos_x + 6, pos_y + 10), sil_black)
-        ambient_shadow = ambient_shadow.filter(ImageFilter.GaussianBlur(18))
+        ambient_shadow.paste(sil_black, (pos_x + 4, pos_y + 8), sil_black)
+        ambient_shadow = ambient_shadow.filter(ImageFilter.GaussianBlur(14))
         canvas = Image.alpha_composite(canvas, ambient_shadow)
+
+        # Guardar fondo limpio con sombras antes de pegar el sujeto (para supresion anti-halo)
+        bg_with_shadows = canvas.convert("RGB")
+
+        # Editorial Edge Despill / Light-Wrap (2px internos reciben tono ambiental del Set)
+        try:
+            bg_blurred = bg_with_shadows.filter(ImageFilter.GaussianBlur(10))
+            bg_patch = bg_blurred.crop((pos_x, pos_y, pos_x + new_w, pos_y + new_h))
+            bg_patch_arr = np.array(bg_patch).astype(np.float32)
+            cut_arr = np.array(cutout_resized).astype(np.float32)
+            cut_alpha = cutout_resized.split()[3]
+            inner_alpha = cut_alpha.filter(ImageFilter.MinFilter(5))
+            a_norm = np.array(cut_alpha).astype(np.float32) / 255.0
+            in_norm = np.array(inner_alpha).astype(np.float32) / 255.0
+            rim_mask = np.clip(a_norm - in_norm, 0.0, 1.0)[:, :, None]
+            # Mezcla sutil (26%) de luz del escenario en el borde de 2px -> elimina bordes de recorte
+            cut_arr[:, :, :3] = cut_arr[:, :, :3] * (1.0 - 0.26 * rim_mask) + bg_patch_arr * (0.26 * rim_mask)
+            cutout_resized = Image.fromarray(np.clip(cut_arr, 0, 255).astype(np.uint8), mode="RGBA")
+        except Exception as e:
+            print(f"[clonecinema] Aviso light-wrap borde: {e}")
 
         # Pegar sujeto real recortado y registrar su mascara protectora
         fg_layer = Image.new("RGBA", (target_width, target_height), (0, 0, 0, 0))
@@ -441,7 +462,7 @@ def studio_compose_ad_scene(
         p_mask.paste(prop_resized.split()[3], (px, py))
         subject_mask_canvas = Image.fromarray(np.maximum(np.array(subject_mask_canvas), np.array(p_mask)), mode="L")
 
-    return canvas.convert("RGB"), subject_mask_canvas
+    return canvas.convert("RGB"), subject_mask_canvas, bg_with_shadows
 
 
 def compose_multi_reference(
@@ -527,19 +548,18 @@ def main() -> None:
 
     t_gen_start = time.time()
     generated_images = []
-    subject_lock_mask = None
+    crisp_subject_alpha = None
+    bg_with_shadows = None
     effective_strength = strength
 
     if use_studio_ad_compositor:
-        print("[clonecinema] Ejecutando ETAPA 1: Recorte quirurgico + Montaje en Set + Mascara Protectora...")
-        init_image, raw_subject_mask = studio_compose_ad_scene(
+        print("[clonecinema] Ejecutando ETAPA 1: Recorte quirurgico + Montaje en Set + Light-Wrap Editorial...")
+        init_image, raw_subject_mask, bg_with_shadows = studio_compose_ad_scene(
             width, height, loc_img, char_img, prop_img, prop_is_duplicate=prop_dup
         )
-        # Erosionar 5px el borde para que la difusion funda el contorno/rim-light,
-        # pero mantener el 88% del interior (rostro + cuerpo + vestuario) 100% fiel
-        core_mask = raw_subject_mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4.0))
-        subject_lock_mask = core_mask.point(lambda p: int(p * 0.88))
-        effective_strength = 0.28
+        # Borde nitido editorial (0.6px anti-aliasing, cero halo blanco brumoso)
+        crisp_subject_alpha = raw_subject_mask.filter(ImageFilter.GaussianBlur(0.6))
+        effective_strength = 0.22
         pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
         pipe.to("cuda")
     elif has_refs:
@@ -571,12 +591,16 @@ def main() -> None:
                 generator=generator
             )
             out_img = res.images[0]
-            if use_studio_ad_compositor and subject_lock_mask is not None:
+            if use_studio_ad_compositor and crisp_subject_alpha is not None and bg_with_shadows is not None:
                 if out_img.size != init_image.size:
                     out_img = out_img.resize(init_image.size, Image.Resampling.LANCZOS)
-                # Fusion final: Fondo y bordes integrados por difusion + interior del sujeto/prenda bloqueado
-                out_img = Image.composite(init_image, out_img, subject_lock_mask)
-                print("[clonecinema] Etapa 1: Mascara protectora de identidad y vestuario aplicada con exito.")
+                # 1. Suprimir cualquier halo blanco de difusion sobre la pasarela oscura
+                bg_clean = Image.blend(out_img, bg_with_shadows, 0.72)
+                # 2. Bloquear 92% de nitidez real de rostro, cuerpo y vestuario + 8% brillo ambiental de difusion
+                fg_sharp = Image.blend(init_image, out_img, 0.08)
+                # 3. Composicion final ultra-nitida sin halo exterior
+                out_img = Image.composite(fg_sharp, bg_clean, crisp_subject_alpha)
+                print("[clonecinema] Etapa 1: Composicion editorial anti-halo y bloqueo de identidad aplicada.")
         else:
             res = pipe(
                 prompt=prompt,
