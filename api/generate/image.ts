@@ -179,33 +179,55 @@ def decode_image(b64_or_url: str | None) -> Image.Image | None:
         return None
 
 
-_REMBG_SESSION = None
+_RMBG_PIPE = None
 
 
-def get_rembg_session():
-    global _REMBG_SESSION
-    if _REMBG_SESSION is not None:
-        return _REMBG_SESSION
+def get_rmbg_pipeline():
+    global _RMBG_PIPE
+    if _RMBG_PIPE is not None:
+        return _RMBG_PIPE
+    from transformers import pipeline as hf_pipeline
+    print("[clonecinema] Etapa 1: Cargando briaai/RMBG-1.4 nativo en PyTorch CUDA...")
+    _RMBG_PIPE = hf_pipeline(
+        "image-segmentation",
+        model="briaai/RMBG-1.4",
+        trust_remote_code=True,
+        device=0 if torch.cuda.is_available() else -1,
+    )
+    return _RMBG_PIPE
+
+
+def keep_largest_component(alpha_arr: np.ndarray) -> np.ndarray:
+    """
+    Mantiene unicamente el componente principal conectado (la modelo y su vestuario),
+    eliminando stickers flotantes de redes sociales (ej. botones de link) o restos del fondo.
+    """
     try:
-        from rembg import new_session
-    except ImportError:
-        print("[clonecinema] Etapa 1: Instalando rembg + onnxruntime para recorte quirurgico...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "rembg", "onnxruntime", "-q"], check=False)
-        from rembg import new_session
-    for model_name in ("isnet-general-use", "u2net"):
-        try:
-            print(f"[clonecinema] Cargando modelo de segmentacion: {model_name}...")
-            _REMBG_SESSION = new_session(model_name)
-            return _REMBG_SESSION
-        except Exception as e:
-            print(f"[clonecinema] Aviso cargando {model_name}: {e}")
-    return None
+        from scipy import ndimage
+        binary = alpha_arr > 80
+        labeled, num_features = ndimage.label(binary)
+        if num_features <= 1:
+            return alpha_arr
+        sizes = ndimage.sum(binary, labeled, range(1, num_features + 1))
+        max_label = int(np.argmax(sizes)) + 1
+        max_size = float(sizes[max_label - 1])
+        # Conservar el sujeto principal y cualquier parte cercana muy grande (>20% del cuerpo)
+        keep_mask = np.zeros_like(binary, dtype=bool)
+        for idx, sz in enumerate(sizes, start=1):
+            if idx == max_label or float(sz) >= max_size * 0.22:
+                keep_mask |= (labeled == idx)
+        # Dilatar ligeramente para preservar bordes suaves (cabello/telas)
+        keep_mask = ndimage.binary_dilation(keep_mask, iterations=6)
+        return np.where(keep_mask, alpha_arr, 0.0)
+    except Exception as e:
+        print(f"[clonecinema] Aviso filtro componente principal: {e}")
+        return alpha_arr
 
 
 def extract_subject_rgba(img: Image.Image) -> Image.Image:
     """
     Extrae unicamente el sujeto (modelo + vestuario o prop) eliminando el fondo original
-    con segmentacion neuronal y limpieza anti-halo de bordes.
+    usando briaai/RMBG-1.4 nativo en CUDA (con respaldo torchvision DeepLabV3).
     """
     if img.mode == "RGBA":
         alpha_arr = np.array(img.split()[3])
@@ -213,30 +235,65 @@ def extract_subject_rgba(img: Image.Image) -> Image.Image:
             print("[clonecinema] Sujeto ya trae transparencia alfa limpia.")
             return img
 
-    try:
-        from rembg import remove
-        session = get_rembg_session()
-        if session is not None:
-            cutout = remove(img.convert("RGB"), session=session)
-        else:
-            cutout = remove(img.convert("RGB"))
-        cutout = cutout.convert("RGBA")
+    rgb_img = img.convert("RGB")
+    mask_l = None
 
-        arr = np.array(cutout).astype(np.float32)
-        alpha = arr[:, :, 3]
-        # Eliminar ruido tenue del fondo y endurecer interior del sujeto
-        alpha = np.where(alpha < 24, 0.0, alpha)
-        alpha = np.where(alpha > 232, 255.0, alpha)
-        alpha_img = Image.fromarray(alpha.astype(np.uint8), mode="L")
-        # Leve erosion de 1px para quitar halos claros del fondo anterior + suavizado natural
-        alpha_img = alpha_img.filter(ImageFilter.MinFilter(3))
-        alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(0.9))
-        cutout.putalpha(alpha_img)
-        print("[clonecinema] Etapa 1: Fondo eliminado con exito (recorte limpio RGBA).")
-        return cutout
+    # Motor primario: briaai/RMBG-1.4 (alta precision en cabello, telas y calzado, 100% PyTorch CUDA)
+    try:
+        rmbg = get_rmbg_pipeline()
+        raw_mask = rmbg(rgb_img, return_mask=True)
+        if isinstance(raw_mask, Image.Image):
+            mask_l = raw_mask.convert("L")
+            if mask_l.size != rgb_img.size:
+                mask_l = mask_l.resize(rgb_img.size, Image.Resampling.LANCZOS)
+            print("[clonecinema] Etapa 1: Mascara neuronal generada con briaai/RMBG-1.4.")
     except Exception as e:
-        print(f"[clonecinema] Aviso: fallo rembg ({e}), manteniendo imagen original.")
-        return img.convert("RGBA")
+        print(f"[clonecinema] Aviso briaai/RMBG-1.4: {e}. Intentando respaldo torchvision...")
+
+    # Respaldo nativo PyTorch/torchvision (DeepLabV3 persona)
+    if mask_l is None:
+        try:
+            import torchvision
+            from torchvision import transforms
+            seg_model = torchvision.models.segmentation.deeplabv3_resnet101(weights="DEFAULT").eval()
+            if torch.cuda.is_available():
+                seg_model = seg_model.cuda()
+            preprocess = transforms.Compose([
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ])
+            inp = preprocess(rgb_img).unsqueeze(0)
+            if torch.cuda.is_available():
+                inp = inp.cuda()
+            with torch.no_grad():
+                out = seg_model(inp)["out"][0]
+            probs = torch.softmax(out, dim=0)
+            person_prob = (probs[15].cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
+            mask_l = Image.fromarray(person_prob, mode="L")
+            if mask_l.size != rgb_img.size:
+                mask_l = mask_l.resize(rgb_img.size, Image.Resampling.LANCZOS)
+            del seg_model
+            torch.cuda.empty_cache()
+            print("[clonecinema] Etapa 1: Mascara neuronal generada con DeepLabV3 (respaldo).")
+        except Exception as e2:
+            print(f"[clonecinema] Error en todos los motores de segmentacion ({e2}).")
+            return rgb_img.convert("RGBA")
+
+    alpha = np.array(mask_l).astype(np.float32)
+    # Limpiar ruido de fondo y eliminar stickers flotantes
+    alpha = np.where(alpha < 28, 0.0, alpha)
+    alpha = np.where(alpha > 230, 255.0, alpha)
+    alpha = keep_largest_component(alpha)
+    alpha_img = Image.fromarray(alpha.astype(np.uint8), mode="L")
+    # Ligera erosion anti-halo + suavizado organico
+    alpha_img = alpha_img.filter(ImageFilter.MinFilter(3))
+    alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(0.9))
+
+    cutout = rgb_img.convert("RGBA")
+    cutout.putalpha(alpha_img)
+    bg_removed_pct = float((np.array(alpha_img) < 20).mean() * 100.0)
+    print(f"[clonecinema] Etapa 1: Recorte limpio RGBA completado ({bg_removed_pct:.1f}% fondo eliminado).")
+    return cutout
 
 
 def harmonize_subject_lighting(
