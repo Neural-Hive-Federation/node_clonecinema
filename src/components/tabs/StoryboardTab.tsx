@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { AudioLines, Check, CheckSquare, ChevronDown, ImageIcon, Layers, ListFilter, MapPin, Maximize2, Package, Plus, Sparkles, Square, Trash2, Upload, UserRound, Volume2, Wand2, X } from "lucide-react";
 import type { Shot, Project, ProjectUpdater } from "../../types";
-import { generateImage, generateSpeech, isPaymentRequired } from "../../lib/api";
+import { generateImage, generateImageBatch, generateSpeech, isPaymentRequired } from "../../lib/api";
 import { uploadImageFile } from "../../lib/imageUpload";
 import { useSession } from "../../context/SessionContext";
 import { uid } from "../../lib/project";
@@ -180,7 +180,7 @@ export function StoryboardTab({
         undefined,
         undefined,
         undefined,
-        true,
+        false,
         project.mode,
         engineMode
       );
@@ -228,6 +228,85 @@ export function StoryboardTab({
       return;
     }
 
+    const isQueueCongestionError = (msg: string) =>
+      /tiempo m[áa]ximo de cola|cola congelada|kaggle est[áa] saturado|kaggle no acept[oó]|sesi[oó]n congelada|watchdog/i.test(
+        msg
+      );
+
+    // 🚀 MODO LOTE 1-GPU: Si son 2+ planos en motor estándar (Auto / Creativo / Catálogo),
+    // enviamos todo el lote en UNA sola corrida de Kaggle (1 sola cola + 1 sola carga del modelo).
+    const canUseSingleGpuBatch = targetShots.length > 1 && engineMode !== "multiref_creative";
+
+    if (canUseSingleGpuBatch) {
+      const CHUNK_SIZE = 12;
+      try {
+        for (let offset = 0; offset < targetShots.length; offset += CHUNK_SIZE) {
+          if (abortBulkRef.current || signal.aborted) break;
+          const chunk = targetShots.slice(offset, offset + CHUNK_SIZE).map(
+            (t) => project.shots.find((s) => s.id === t.id) || t
+          );
+          const chunkIds = chunk.map((s) => s.id);
+          setLoadingIds((prev) => Array.from(new Set([...prev, ...chunkIds])));
+          setBulkJobStatus("queued");
+          setBulkProgress({
+            current: offset + 1,
+            total: targetShots.length,
+            title: `Lote 1-GPU (${chunk.length} planos en una sola corrida)`,
+          });
+
+          const batchItems = chunk.map((shot) => {
+            const shotRefData = getReferencesForShot(shot);
+            const finalPrompt = synthesizeShotPrompt(shot, project, shotRefData);
+            return {
+              shotId: shot.id,
+              prompt: finalPrompt,
+              references: shotRefData.refs,
+              strength: useMultiref ? 0.52 : undefined,
+            };
+          });
+
+          const urls = await generateImageBatch(
+            batchItems,
+            project.format,
+            signal,
+            (st) => setBulkJobStatus(st),
+            project.mode,
+            engineMode
+          );
+
+          const urlByShotId = new Map<string, string>();
+          chunk.forEach((shot, idx) => {
+            if (urls[idx]) urlByShotId.set(shot.id, urls[idx]);
+          });
+
+          if (urlByShotId.size > 0) {
+            patch((prev) => ({
+              shots: (prev.shots || []).map((s) =>
+                urlByShotId.has(s.id)
+                  ? { ...s, imageUrl: urlByShotId.get(s.id)!, imageSource: "ai_composed" }
+                  : s
+              ),
+            }));
+          }
+          setLoadingIds((prev) => prev.filter((id) => !chunkIds.includes(id)));
+          void refreshAccount();
+        }
+      } catch (err: any) {
+        if (!signal.aborted && !abortBulkRef.current && !err?.message?.includes("cancelada")) {
+          if (isPaymentRequired(err)) {
+            openPaywall(err.message);
+          } else {
+            setError(err?.message || "No se pudo completar el lote de imágenes en GPU.");
+          }
+        }
+      } finally {
+        setLoadingIds([]);
+        setBulkProgress(null);
+        setBulk(false);
+      }
+      return;
+    }
+
     for (let i = 0; i < targetShots.length; i++) {
       if (abortBulkRef.current || signal.aborted) break;
       // Obtener siempre la versión más reciente del plano del proyecto por si hubo modificaciones
@@ -247,22 +326,26 @@ export function StoryboardTab({
           signal,
           (st) => setBulkJobStatus(st),
           undefined,
-          true,
+          false,
           project.mode,
           engineMode
         );
         updateShot(currentShot.id, { imageUrl, imageSource: "ai_composed" });
         void refreshAccount();
       } catch (err: any) {
-        if (signal.aborted || abortBulkRef.current || err?.message?.includes("cancelada")) {
+        const errMsg = err?.message || "Error";
+        if (signal.aborted || abortBulkRef.current || errMsg.includes("cancelada")) {
           break;
         }
         if (isPaymentRequired(err)) {
-          openPaywall(err.message);
+          openPaywall(errMsg);
           break;
-        } else {
-          setError(`Aviso en plano ${currentShot.number}: ${err?.message || "Error"}. Continuando con el lote...`);
         }
+        if (isQueueCongestionError(errMsg)) {
+          setError(`Lote pausado en plano ${currentShot.number}: ${errMsg}`);
+          break;
+        }
+        setError(`Aviso en plano ${currentShot.number}: ${errMsg}. Continuando con el lote...`);
       } finally {
         setLoadingIds((prev) => prev.filter((id) => id !== currentShot.id));
       }

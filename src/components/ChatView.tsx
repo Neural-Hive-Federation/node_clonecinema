@@ -18,7 +18,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { ChatMessage, Mode, Project, TrendingWinner } from "../types";
+import type { Character, ChatMessage, Mode, Project, PropItem, TrendingWinner } from "../types";
 import { analyzeLink, chat, updateTrendingStatus } from "../lib/api";
 import { applyPlan, uid } from "../lib/project";
 import { uploadImageFile } from "../lib/imageUpload";
@@ -278,7 +278,7 @@ export function ChatView({
 
               // Solo si el usuario pidió explícitamente pasarela / desfile / catálogo de moda con múltiples fotos
               const isExplicitFashionRunway = /pasarela|runway|catwalk|desfile|cat[aá]logo de (moda|ropa)|colecci[oó]n de moda|looks? de moda/i.test(
-                `${promptText || ""} ${next.title || ""} ${next.brief || ""}`
+                `${text || ""} ${next.title || ""} ${next.brief || ""}`
               );
               if (imageAttachments.length >= 2 && isExplicitFashionRunway) {
                 const fashionCharacters: Character[] = imageAttachments.map((img, idx) => {

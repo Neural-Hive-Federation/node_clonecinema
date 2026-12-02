@@ -29,7 +29,7 @@ async function getKaggleKernelStatus(params: {
   userName: string;
   kernelSlug: string;
   versionNumber?: number;
-}): Promise<string> {
+}): Promise<{ status: string; failureMessage?: string }> {
   const headers = getKaggleAuthHeaders();
 
   const body: any = {
@@ -52,7 +52,10 @@ async function getKaggleKernelStatus(params: {
   }
 
   const data = (await res.json()) as any;
-  return data.status || "QUEUED";
+  return {
+    status: data.status || "QUEUED",
+    failureMessage: typeof data.failureMessage === "string" && data.failureMessage.trim() ? data.failureMessage.trim() : undefined,
+  };
 }
 
 async function getKaggleKernelOutput(params: {
@@ -358,11 +361,15 @@ export default async function handler(req: any, res: any) {
       const jobAgeMs = Date.now() - new Date(job.created_at).getTime();
 
       // Constantes del Watchdog Universal para cualquier cuaderno de Kaggle
-      const QUEUE_LIMIT_MS = isVideo ? 12 * 60 * 1000 : 2.5 * 60 * 1000; // 12 min video, 2.5 min imagen
-      const RUN_LIMIT_MS = isVideo ? 30 * 60 * 1000 : 4 * 60 * 1000;    // 30 min video, 4 min imagen
+      const QUEUE_LIMIT_MS = isVideo ? 12 * 60 * 1000 : 6 * 60 * 1000;  // 12 min video, 6 min imagen/lote
+      const RUN_LIMIT_MS = isVideo ? 30 * 60 * 1000 : 10 * 60 * 1000;   // 30 min video, 10 min lote de imágenes
 
       try {
-        const kStatus = await getKaggleKernelStatus({ userName, kernelSlug, versionNumber });
+        const { status: kStatus, failureMessage: kFailureMessage } = await getKaggleKernelStatus({
+          userName,
+          kernelSlug,
+          versionNumber,
+        });
 
         if (kStatus === "COMPLETE") {
           const output = await getKaggleKernelOutput({ userName, kernelSlug, versionNumber });
@@ -423,37 +430,36 @@ export default async function handler(req: any, res: any) {
               });
 
             if (varFiles.length > 0) {
-              const uploadedUrls: string[] = [];
-              for (let i = 0; i < varFiles.length; i++) {
-                const vf = varFiles[i];
-                try {
-                  const vRes = await fetch(vf.url);
-                  if (vRes.ok) {
-                    const vBuf = Buffer.from(await vRes.arrayBuffer());
-                    const vName = `kaggle_${job.id}_var_${i}_${Date.now()}.png`;
-                    const r2VarUrl = await uploadBufferToR2({
-                      key: `keyframes/${vName}`,
-                      body: vBuf,
-                      contentType: "image/png",
-                    });
-                    if (r2VarUrl) {
-                      uploadedUrls.push(r2VarUrl);
-                    } else {
+              const nowStamp = Date.now();
+              const uploadedResults = await Promise.all(
+                varFiles.map(async (vf, i) => {
+                  try {
+                    const vRes = await fetch(vf.url);
+                    if (vRes.ok) {
+                      const vBuf = Buffer.from(await vRes.arrayBuffer());
+                      const vName = `kaggle_${job.id}_var_${i}_${nowStamp}.png`;
+                      const r2VarUrl = await uploadBufferToR2({
+                        key: `keyframes/${vName}`,
+                        body: vBuf,
+                        contentType: "image/png",
+                      });
+                      if (r2VarUrl) return r2VarUrl;
                       const { error: vUpErr } = await supabase.storage
                         .from("keyframes")
                         .upload(vName, vBuf, { contentType: "image/png", upsert: true });
                       if (!vUpErr) {
                         const { data: vPub } = supabase.storage.from("keyframes").getPublicUrl(vName);
-                        if (vPub?.publicUrl) uploadedUrls.push(vPub.publicUrl);
+                        if (vPub?.publicUrl) return vPub.publicUrl;
                       }
                     }
+                  } catch (e) {
+                    console.warn(`[jobs/[id]] Error subiendo imagen #${i}:`, e);
                   }
-                } catch (e) {
-                  console.warn("[jobs/[id]] Error subiendo variacion:", e);
-                }
-              }
+                  return vf.url;
+                })
+              );
 
-              const finalUrls = uploadedUrls.length > 0 ? uploadedUrls : varFiles.map((f) => f.url);
+              const finalUrls = uploadedResults.filter(Boolean);
               await supabase
                 .from("ai_jobs")
                 .update({
@@ -562,11 +568,14 @@ export default async function handler(req: any, res: any) {
         }
 
         if (kStatus === "ERROR" || kStatus === "CANCELLED") {
+          const errDetail = kFailureMessage
+            ? `El cuaderno de Kaggle finalizó con estado: ${kStatus} (${kFailureMessage.slice(0, 220)})`
+            : `El cuaderno de Kaggle finalizó con estado: ${kStatus}`;
           await supabase
             .from("ai_jobs")
             .update({
               status: "error",
-              error: `El cuaderno de Kaggle finalizó con estado: ${kStatus}`,
+              error: errDetail,
               updated_at: new Date().toISOString(),
             })
             .eq("id", job.id);
@@ -576,7 +585,7 @@ export default async function handler(req: any, res: any) {
             jobId: job.id,
             status: "error",
             done: true,
-            error: `El cuaderno de Kaggle finalizó con estado: ${kStatus}`,
+            error: errDetail,
           });
         }
 

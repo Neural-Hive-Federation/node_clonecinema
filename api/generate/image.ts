@@ -60,9 +60,16 @@ async function pushKaggleScript(params: {
   }
 
   const data = (await res.json()) as any;
+  const parsedVersion = Number(data?.versionNumber);
+  if (data?.error || !Number.isInteger(parsedVersion) || parsedVersion <= 0) {
+    const detail = data?.error || (Array.isArray(data?.invalidTags) && data.invalidTags.length > 0 ? data.invalidTags.join(", ") : "versionNumber ausente");
+    throw new Error(
+      `Kaggle no aceptó una nueva versión en cola (${detail}). Es posible que haya una sesión congelada en Kaggle; detén la sesión activa en Active Events o espera unos minutos.`
+    );
+  }
   return {
     ref: data.ref || params.slug,
-    versionNumber: data.versionNumber,
+    versionNumber: parsedVersion,
   };
 }
 
@@ -511,15 +518,165 @@ def compose_multi_reference(
     return canvas.convert("RGB")
 
 
+_REF_IMAGE_CACHE: dict[str, Image.Image | None] = {}
+
+
+def decode_image_cached(b64_or_url: str | None) -> Image.Image | None:
+    if not b64_or_url:
+        return None
+    if b64_or_url in _REF_IMAGE_CACHE:
+        cached = _REF_IMAGE_CACHE[b64_or_url]
+        return cached.copy() if cached is not None else None
+    loaded = decode_image(b64_or_url)
+    _REF_IMAGE_CACHE[b64_or_url] = loaded
+    return loaded.copy() if loaded is not None else None
+
+
 def main() -> None:
     t_start = time.time()
+    batch_items = PAYLOAD.get("batch_items")
+    is_batch_mode = isinstance(batch_items, list) and len(batch_items) > 0
+
     print("=" * 60)
     print(f"[clonecinema] Iniciando Generador Híbrido con {MODEL_ID}")
-    print(f"[clonecinema] Job ID: {job_id} | Project Mode: {project_mode}")
-    print(f"[clonecinema] Prompt: {prompt}")
+    print(f"[clonecinema] Job ID: {job_id} | Project Mode: {project_mode} | Batch: {len(batch_items) if is_batch_mode else 0}")
     print(f"[clonecinema] Aspect Ratio: {aspect_ratio} ({width}x{height})")
     print(f"[clonecinema] Steps: {steps} | Guidance: {guidance_scale} | Seed: {seed}")
+    print("=" * 60)
 
+    t_load_start = time.time()
+    base_pipe = DiffusionPipeline.from_pretrained(
+        MODEL_ID,
+        torch_dtype=torch.float16,
+        variant="fp16"
+    )
+    base_pipe.scheduler = EDMDPMSolverMultistepScheduler.from_config(base_pipe.scheduler.config)
+    base_pipe.to("cuda")
+    i2i_pipe = None
+    t_load_elapsed = round(time.time() - t_load_start, 2)
+    print(f"[clonecinema] Modelo cargado en GPU en {t_load_elapsed}s")
+
+    def get_i2i_pipe():
+        nonlocal i2i_pipe
+        if i2i_pipe is None:
+            i2i_pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
+            i2i_pipe.to("cuda")
+        return i2i_pipe
+
+    t_gen_start = time.time()
+    generated_images = []
+
+    if is_batch_mode:
+        print(f"[clonecinema] 🚀 MODO LOTE 1-GPU ACTIVO: Generando {len(batch_items)} planos en una sola sesión...")
+        shot_ids = []
+        for idx, item in enumerate(batch_items):
+            item_prompt = item.get("prompt") or prompt
+            item_neg = item.get("negative_prompt") or negative_prompt
+            item_strength = float(item.get("strength", strength))
+            item_seed = int(item.get("seed", seed + idx * 137))
+            item_char_ref = item.get("character_image_b64")
+            item_loc_ref = item.get("location_image_b64")
+            item_prop_ref = item.get("prop_image_b64")
+            item_init_ref = item.get("init_image_b64")
+            shot_ids.append(item.get("shot_id") or f"shot_{idx}")
+
+            c_img = decode_image_cached(item_char_ref)
+            l_img = decode_image_cached(item_loc_ref)
+            p_img = decode_image_cached(item_prop_ref)
+            d_img = decode_image_cached(item_init_ref)
+            item_has_refs = bool(c_img or l_img or p_img or d_img)
+            item_prop_dup = is_same_image_ref(item_char_ref, item_prop_ref, c_img, p_img)
+            item_use_studio = (
+                bool(item.get("use_studio_exact", False))
+                and d_img is None
+                and l_img is not None
+                and (c_img is not None or p_img is not None)
+            )
+
+            print(f"[clonecinema] [Lote {idx + 1}/{len(batch_items)}] seed={item_seed} | refs={item_has_refs} | studio={item_use_studio}")
+            generator = torch.Generator("cuda").manual_seed(item_seed)
+
+            if item_use_studio:
+                init_image, raw_subject_mask, bg_with_shadows = studio_compose_ad_scene(
+                    width, height, l_img, c_img, p_img, prop_is_duplicate=item_prop_dup
+                )
+                crisp_subject_alpha = raw_subject_mask.filter(ImageFilter.GaussianBlur(0.6))
+                pipe_i2i = get_i2i_pipe()
+                res = pipe_i2i(
+                    prompt=item_prompt,
+                    image=init_image,
+                    strength=0.22,
+                    negative_prompt=item_neg,
+                    num_inference_steps=max(steps, 22),
+                    guidance_scale=3.5,
+                    generator=generator
+                )
+                out_img = res.images[0]
+                if out_img.size != init_image.size:
+                    out_img = out_img.resize(init_image.size, Image.Resampling.LANCZOS)
+                bg_clean = Image.blend(out_img, bg_with_shadows, 0.72)
+                fg_sharp = Image.blend(init_image, out_img, 0.08)
+                out_img = Image.composite(fg_sharp, bg_clean, crisp_subject_alpha)
+            elif item_has_refs:
+                if d_img:
+                    init_image = ImageOps.fit(d_img.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
+                else:
+                    init_image = compose_multi_reference(width, height, l_img, c_img, p_img)
+                pipe_i2i = get_i2i_pipe()
+                res = pipe_i2i(
+                    prompt=item_prompt,
+                    image=init_image,
+                    strength=item_strength,
+                    negative_prompt=item_neg,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance_scale,
+                    generator=generator
+                )
+                out_img = res.images[0]
+            else:
+                res = base_pipe(
+                    prompt=item_prompt,
+                    negative_prompt=item_neg,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance_scale,
+                    width=width,
+                    height=height,
+                    generator=generator
+                )
+                out_img = res.images[0]
+
+            file_path = f"/kaggle/working/output_image_{idx}.png"
+            out_img.save(file_path, format="PNG")
+            generated_images.append(file_path)
+            if idx == 0:
+                out_img.save(OUTPUT_FILE, format="PNG")
+            print(f"[clonecinema] [Lote {idx + 1}/{len(batch_items)}] Guardada en {file_path}")
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        t_gen_elapsed = round(time.time() - t_gen_start, 2)
+        meta = {
+            "job_id": job_id,
+            "count": len(batch_items),
+            "shot_ids": shot_ids,
+            "aspect_ratio": aspect_ratio,
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "mode": "batch_single_gpu",
+            "seconds": t_gen_elapsed,
+            "status": "done"
+        }
+        with open(READY_FILE, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+        t_total = round(time.time() - t_start, 2)
+        print("=" * 60)
+        print(f"[clonecinema] Lote de {len(batch_items)} planos completado en {t_total}s totales (1 sola GPU)")
+        print("=" * 60)
+        return
+
+    print(f"[clonecinema] Prompt: {prompt}")
     char_img = decode_image(char_b64)
     loc_img = decode_image(loc_b64)
     prop_img = decode_image(prop_b64)
@@ -538,21 +695,7 @@ def main() -> None:
     )
     print(f"[clonecinema] Referencias activas: {ref_count} (Actor: {bool(char_img)}, Set: {bool(loc_img)}, Prop: {bool(prop_img)}, PropDup: {prop_dup})")
     print(f"[clonecinema] Etapa 1 Studio Ad Compositor: {'ACTIVO (Catálogo Exacto)' if use_studio_ad_compositor else 'ESTANDAR (Escena Creativa General)'}")
-    print("=" * 60)
 
-    t_load_start = time.time()
-    base_pipe = DiffusionPipeline.from_pretrained(
-        MODEL_ID,
-        torch_dtype=torch.float16,
-        variant="fp16"
-    )
-    base_pipe.scheduler = EDMDPMSolverMultistepScheduler.from_config(base_pipe.scheduler.config)
-    base_pipe.to("cuda")
-    t_load_elapsed = round(time.time() - t_load_start, 2)
-    print(f"[clonecinema] Modelo cargado en GPU en {t_load_elapsed}s")
-
-    t_gen_start = time.time()
-    generated_images = []
     crisp_subject_alpha = None
     bg_with_shadows = None
     effective_strength = strength
@@ -565,8 +708,7 @@ def main() -> None:
         # Borde nitido editorial (0.6px anti-aliasing, cero halo blanco brumoso)
         crisp_subject_alpha = raw_subject_mask.filter(ImageFilter.GaussianBlur(0.6))
         effective_strength = 0.22
-        pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
-        pipe.to("cuda")
+        pipe = get_i2i_pipe()
     elif has_refs:
         print(f"[clonecinema] Modo IMAGE-TO-IMAGE / MULTI-REFERENCIA activo (strength={strength})")
         if direct_init_img:
@@ -574,8 +716,7 @@ def main() -> None:
         else:
             init_image = compose_multi_reference(width, height, loc_img, char_img, prop_img)
 
-        pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
-        pipe.to("cuda")
+        pipe = get_i2i_pipe()
     else:
         print("[clonecinema] Modo TEXT-TO-IMAGE estándar activo")
         pipe = base_pipe
@@ -741,33 +882,155 @@ export default async function handler(req: any, res: any) {
       negative_prompt,
       mode,
       engineMode,
+      batchItems,
     } = req.body || {};
-    if (!prompt || typeof prompt !== "string") {
+
+    const isBatchRequest = Array.isArray(batchItems) && batchItems.length > 0;
+    if (!isBatchRequest && (!prompt || typeof prompt !== "string")) {
       return res.status(400).json({ error: "Falta el prompt de la imagen." });
     }
 
     const supabase = getSupabaseAdmin();
     const jobId = randomUUID();
-    const numCount = Math.min(Math.max(Number(count) || 1, 1), 4);
+    const requestedEngine = typeof engineMode === "string" ? engineMode.toLowerCase() : "auto";
 
-    const isStylizedOrNonHuman = /cebolla|patata|papa|onion|potato|vegetal|creature|cartoon|pixar|animated|3d render|humanoid|cabeza de|antropom/i.test(prompt);
+    const stylizationRegex = /cebolla|patata|papa|onion|potato|vegetal|creature|cartoon|pixar|animated|3d render|humanoid|cabeza de|antropom/i;
+    const fashionCatalogRegex = /\b(pasarela|runway|catwalk|desfile|lookbook|cat[aá]logo de ropa|alta costura|model walking|modelo de pasarela)\b/i;
 
-    let enrichedPrompt = prompt.trim();
-    if (isStylizedOrNonHuman) {
-      if (!enrichedPrompt.toLowerCase().includes("masterpiece")) {
-        enrichedPrompt = `${enrichedPrompt}, 3D animated feature film character render, Pixar aesthetic, studio lighting, 8k masterpiece`;
+    const enrichPromptAndNeg = (rawPrompt: string, customNeg?: string) => {
+      const stylized = stylizationRegex.test(rawPrompt);
+      let enriched = rawPrompt.trim();
+      if (stylized) {
+        if (!enriched.toLowerCase().includes("masterpiece")) {
+          enriched = `${enriched}, 3D animated feature film character render, Pixar aesthetic, studio lighting, 8k masterpiece`;
+        }
+      } else if (!enriched.toLowerCase().includes("photorealistic") && !enriched.toLowerCase().includes("masterpiece")) {
+        enriched = `${enriched}, photorealistic 35mm film still, cinematic lighting, 8k uhd, masterpiece`;
       }
-    } else {
-      if (!enrichedPrompt.toLowerCase().includes("photorealistic") && !enrichedPrompt.toLowerCase().includes("masterpiece")) {
-        enrichedPrompt = `${enrichedPrompt}, photorealistic 35mm film still, cinematic lighting, 8k uhd, masterpiece`;
+      const defNeg = stylized
+        ? "human, woman, girl, female person, human head, human face, human skin, human hair, hair, hairstyle, curls, hair bun, flowers on head, photorealistic human, realistic person, deformed, ugly, blurry, low quality, bad hands, extra limbs, dark, disfigured, text, watermark"
+        : "ugly, deformed, noisy, blurry, distorted, low quality, bad hands, lowres, collage, split screen";
+      return { stylized, enriched, resolvedNeg: customNeg || defNeg };
+    };
+
+    // 🚀 MODO LOTE 1-GPU: Genera todos los planos en una sola corrida de Kaggle (1 cola + 1 carga del modelo)
+    if (isBatchRequest) {
+      const cappedItems = batchItems.slice(0, 12);
+      const refCache = new Map<string, Promise<string | null>>();
+      const resolveRefCached = (raw?: string | null): Promise<string | null> => {
+        if (!raw || typeof raw !== "string") return Promise.resolve(null);
+        const key = raw.trim();
+        if (!key) return Promise.resolve(null);
+        const existing = refCache.get(key);
+        if (existing) return existing;
+        const p = processReferenceImage(key, supabase);
+        refCache.set(key, p);
+        return p;
+      };
+
+      const baseSeed = Math.floor(Math.random() * 100000);
+      const preparedBatch = await Promise.all(
+        cappedItems.map(async (item: any, idx: number) => {
+          const itemRawPrompt = typeof item?.prompt === "string" && item.prompt.trim()
+            ? item.prompt
+            : (typeof prompt === "string" ? prompt : "Cinematic film still");
+          const { stylized, enriched, resolvedNeg } = enrichPromptAndNeg(
+            itemRawPrompt,
+            item?.negativePrompt || item?.negative_prompt || negativePrompt || negative_prompt
+          );
+          const [cRef, lRef, pRef] = await Promise.all([
+            resolveRefCached(item?.references?.character),
+            resolveRefCached(item?.references?.location),
+            resolveRefCached(item?.references?.prop),
+          ]);
+          const hasSubj = Boolean(cRef || pRef);
+          const itemStudioExact =
+            requestedEngine === "studio_exact" ||
+            (requestedEngine === "auto" &&
+              mode === "ad" &&
+              !stylized &&
+              fashionCatalogRegex.test(itemRawPrompt) &&
+              Boolean(lRef) &&
+              hasSubj);
+          const itemStrength = itemStudioExact
+            ? 0.22
+            : typeof item?.strength === "number"
+              ? (requestedEngine === "creative_general" || (requestedEngine === "auto" && !itemStudioExact)
+                  ? Math.max(item.strength, 0.76)
+                  : item.strength)
+              : 0.76;
+
+          return {
+            shot_id: item?.shotId || `shot_${idx}`,
+            prompt: enriched,
+            negative_prompt: resolvedNeg,
+            character_image_b64: cRef,
+            location_image_b64: lRef,
+            prop_image_b64: pRef,
+            use_studio_exact: itemStudioExact,
+            strength: itemStrength,
+            seed: baseSeed + idx * 137,
+          };
+        })
+      );
+
+      const targetSlug = "wilycol/clonecinema-flux-image";
+      const targetTitle = "CloneCinema Flux image";
+      const batchPayload = {
+        job_id: jobId,
+        count: preparedBatch.length,
+        prompt: preparedBatch[0]?.prompt || "Cinematic film still",
+        negative_prompt: preparedBatch[0]?.negative_prompt || "",
+        aspect_ratio: aspectRatio || "9:16",
+        strength: 0.76,
+        mode: typeof mode === "string" ? mode : "clone",
+        seed: baseSeed,
+        batch_items: preparedBatch,
+      };
+
+      const payloadB64 = Buffer.from(JSON.stringify(batchPayload), "utf-8").toString("base64");
+      const scriptWithPayload = FLUX_IMAGE_TEMPLATE.replace("__PAYLOAD_B64__", payloadB64);
+
+      console.log(
+        `[Director Router] Batch Job ${jobId} -> ${targetSlug} (${preparedBatch.length} planos en 1 sola GPU, engine=${requestedEngine}, mode=${mode})`
+      );
+      const { versionNumber } = await pushKaggleScript({
+        slug: targetSlug,
+        title: targetTitle,
+        text: scriptWithPayload,
+        enableGpu: true,
+      });
+      console.log(`[Kaggle Submit Batch] Versión ${versionNumber} en ejecución (${preparedBatch.length} planos).`);
+
+      const kernelRefWithVersion = `${targetSlug}@${versionNumber}`;
+      const { error: insertErr } = await supabase.from("ai_jobs").insert({
+        id: jobId,
+        kind: "image",
+        status: "running",
+        provider: "kaggle",
+        kernel_ref: kernelRefWithVersion,
+        prompt: `[BATCH ${preparedBatch.length}] ${(preparedBatch[0]?.prompt || "").slice(0, 300)}`,
+      });
+
+      if (insertErr) {
+        console.error("[ai_jobs batch insert error]:", insertErr.message);
+        throw new Error(`Error registrando lote en base de datos: ${insertErr.message}`);
       }
+
+      return res.status(200).json({
+        success: true,
+        jobId,
+        provider: "kaggle",
+        engine: "playground_v25_batch",
+        batchSize: preparedBatch.length,
+        kernelRef: kernelRefWithVersion,
+        kernelVersion: versionNumber,
+      });
     }
 
-    const defaultNegative = isStylizedOrNonHuman
-      ? "human, woman, girl, female person, human head, human face, human skin, human hair, hair, hairstyle, curls, hair bun, flowers on head, photorealistic human, realistic person, deformed, ugly, blurry, low quality, bad hands, extra limbs, dark, disfigured, text, watermark"
-      : "ugly, deformed, noisy, blurry, distorted, low quality, bad hands, lowres, collage, split screen";
-
-    const resolvedNegative = negativePrompt || negative_prompt || defaultNegative;
+    const numCount = Math.min(Math.max(Number(count) || 1, 1), 4);
+    const { stylized: isStylizedOrNonHuman, enriched: enrichedPrompt, resolvedNeg: resolvedNegative } =
+      enrichPromptAndNeg(prompt, negativePrompt || negative_prompt);
 
     const [charRef, locRef, propRef] = await Promise.all([
       processReferenceImage(references?.character, supabase),
@@ -782,12 +1045,8 @@ export default async function handler(req: any, res: any) {
     //    ("studio_exact") o cuando en modo Auto el prompt es claramente una pasarela / catálogo exacto de ropa.
     // 3. Multi-Ref Creativo (OmniGen2 / FLUX.1 Kontext): SOLO cuando el usuario lo elige explícitamente
     //    ("multiref_creative") o pide cambio de vestuario / re-pose explícita (ej. "traje de baño", "otro vestuario").
-    const requestedEngine = typeof engineMode === "string" ? engineMode.toLowerCase() : "auto";
     const hasSubjectRef = Boolean(charRef || propRef);
-    const isFashionCatalogPrompt =
-      /\b(pasarela|runway|catwalk|desfile|lookbook|cat[aá]logo de ropa|alta costura|model walking|modelo de pasarela)\b/i.test(
-        prompt
-      );
+    const isFashionCatalogPrompt = fashionCatalogRegex.test(prompt);
     const wantsExplicitOutfitOrRepose =
       /\b(traje de ba[ñn]o|bikini|swimsuit|swimwear|cambiando ropa|otro vestuario|new outfit|otra pose|different pose)\b/i.test(
         prompt

@@ -142,10 +142,10 @@ interface JobStatus {
 }
 
 const POLL_MS = 3000;
-const MAX_QUEUE_IMAGE_MS = 2.5 * 60 * 1000; // Watchdog: 2.5 minutos de cola máxima para imágenes en Kaggle
-const MAX_QUEUE_VIDEO_MS = 12 * 60 * 1000; // Watchdog: 12 minutos de cola máxima para vídeo en Kaggle (evita sesiones olvidadas)
-const MAX_RUNNING_IMAGE_MS = 3.5 * 60 * 1000; // Watchdog: 3.5 minutos de ejecución máxima para imágenes
-const MAX_RUNNING_VIDEO_MS = 30 * 60 * 1000; // Watchdog: 30 minutos de ejecución máxima para vídeo Wan 2.2
+const MAX_QUEUE_IMAGE_MS = 6.5 * 60 * 1000; // Watchdog: 6.5 min de cola máxima (alineado con servidor 6 min)
+const MAX_QUEUE_VIDEO_MS = 12 * 60 * 1000;  // Watchdog: 12 min de cola máxima para vídeo en Kaggle
+const MAX_RUNNING_IMAGE_MS = 10.5 * 60 * 1000; // Watchdog: 10.5 min de ejecución máxima (cubre lotes 1-GPU de hasta 12 planos)
+const MAX_RUNNING_VIDEO_MS = 30 * 60 * 1000; // Watchdog: 30 min de ejecución máxima para vídeo Wan 2.2
 
 export async function waitForJobFull(
   jobId: string,
@@ -216,7 +216,7 @@ export async function generateImage(
   signal?: AbortSignal,
   onStatusUpdate?: (status: string) => void,
   negativePrompt?: string,
-  autoRetry: boolean = true,
+  autoRetry: boolean = false,
   mode?: string,
   engineMode?: "auto" | "creative_general" | "studio_exact" | "multiref_creative"
 ): Promise<string> {
@@ -264,6 +264,54 @@ export async function generateImage(
   throw new Error(data.error || "Sin imagen");
 }
 
+export interface BatchImageRequestItem {
+  shotId?: string;
+  prompt: string;
+  negativePrompt?: string;
+  references?: { character?: string; location?: string; prop?: string };
+  strength?: number;
+}
+
+/** Genera múltiples planos en UNA sola sesión GPU de Kaggle (1 cola + 1 carga de modelo). */
+export async function generateImageBatch(
+  batchItems: BatchImageRequestItem[],
+  aspectRatio: string,
+  signal?: AbortSignal,
+  onStatusUpdate?: (status: string) => void,
+  mode?: string,
+  engineMode?: "auto" | "creative_general" | "studio_exact" | "multiref_creative"
+): Promise<string[]> {
+  if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
+  if (!batchItems.length) return [];
+
+  const data = await post<{
+    success: boolean;
+    jobId?: string;
+    imageUrls?: string[];
+    imageUrl?: string;
+    error?: string;
+  }>("/api/generate/image", {
+    batchItems,
+    aspectRatio,
+    mode,
+    engineMode,
+  });
+
+  if (Array.isArray(data.imageUrls) && data.imageUrls.length > 0) {
+    return data.imageUrls;
+  }
+  if (data.jobId) {
+    const status = await waitForJobFull(data.jobId, "image", signal, onStatusUpdate);
+    if (Array.isArray(status.imageUrls) && status.imageUrls.length > 0) {
+      return status.imageUrls;
+    }
+    if (status.imageUrl) {
+      return [status.imageUrl];
+    }
+  }
+  throw new Error(data.error || "El lote en GPU terminó sin entregar imágenes.");
+}
+
 export async function generateImageVariations(
   prompt: string,
   aspectRatio: string = "1:1",
@@ -271,7 +319,7 @@ export async function generateImageVariations(
   negativePrompt?: string,
   signal?: AbortSignal,
   onStatusUpdate?: (status: string) => void,
-  autoRetry: boolean = true
+  autoRetry: boolean = false
 ): Promise<string[]> {
   const data = await post<{
     success: boolean;
