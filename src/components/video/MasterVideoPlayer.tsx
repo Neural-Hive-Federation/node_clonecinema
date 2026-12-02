@@ -296,28 +296,150 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
   };
 
   // Texto de subtítulo actual
-  const subtitleText =
-    currentShot?.dialogue ||
-    currentShot?.voiceover ||
-    currentShot?.onScreenText ||
-    currentShot?.action ||
-    "";
+  const getShotSubtitleText = (shot: Shot | null | undefined) =>
+    (
+      shot?.dialogue ||
+      shot?.voiceover ||
+      shot?.onScreenText ||
+      shot?.action ||
+      ""
+    ).trim();
+
+  const subtitleText = getShotSubtitleText(currentShot);
+
+  // El master de servidor ya trae subtítulos quemados si masterHasSubtitles === true
+  const masterHasBakedSubs = Boolean(project.publish?.masterHasSubtitles);
+  const masterBakedStyle = project.publish?.masterSubtitleStyle || "viral-yellow";
+  const masterMatchesSelectedSubs =
+    masterHasBakedSubs && subtitlesEnabled && subtitleStyle === masterBakedStyle;
+
+  // Dibuja subtítulos virales directamente sobre el Canvas al exportar video
+  const drawSubtitleOnCanvas = (
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    rawText: string,
+    style: "viral-yellow" | "cyber-neon" | "cinema-white"
+  ) => {
+    const text = rawText.trim().toUpperCase();
+    if (!text) return;
+
+    const fontSize = Math.max(16, Math.round(canvasW * (isVertical ? 0.044 : 0.032)));
+    const lineHeight = Math.round(fontSize * 1.32);
+    const padX = Math.round(fontSize * 0.85);
+    const padY = Math.round(fontSize * 0.55);
+    const maxTextWidth = canvasW * 0.84 - padX * 2;
+
+    ctx.save();
+    ctx.font = `900 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // Word wrap
+    const words = text.split(/\s+/);
+    const lines: string[] = [];
+    let currentLine = "";
+    for (const word of words) {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxTextWidth || !currentLine) {
+        currentLine = candidate;
+      } else {
+        lines.push(currentLine);
+        currentLine = word;
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+
+    const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+    const boxW = Math.min(canvasW * 0.9, maxLineW + padX * 2);
+    const boxH = lines.length * lineHeight + padY * 2;
+    const boxX = (canvasW - boxW) / 2;
+    const boxY = canvasH - boxH - Math.round(canvasH * 0.08);
+    const radius = Math.round(fontSize * 0.55);
+
+    // Estilo según selector
+    const bgFill =
+      style === "viral-yellow"
+        ? "rgba(0, 0, 0, 0.86)"
+        : style === "cyber-neon"
+        ? "rgba(2, 44, 34, 0.90)"
+        : "rgba(0, 0, 0, 0.80)";
+    const borderStroke =
+      style === "viral-yellow"
+        ? "rgba(250, 204, 21, 0.90)"
+        : style === "cyber-neon"
+        ? "rgba(52, 211, 153, 0.95)"
+        : "rgba(255, 255, 255, 0.30)";
+    const textFill =
+      style === "viral-yellow"
+        ? "#fde047"
+        : style === "cyber-neon"
+        ? "#6ee7b7"
+        : "#ffffff";
+
+    // Rectángulo redondeado con sombra
+    ctx.shadowColor =
+      style === "viral-yellow"
+        ? "rgba(250, 204, 21, 0.35)"
+        : style === "cyber-neon"
+        ? "rgba(16, 185, 129, 0.45)"
+        : "rgba(0, 0, 0, 0.6)";
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+
+    ctx.beginPath();
+    ctx.moveTo(boxX + radius, boxY);
+    ctx.lineTo(boxX + boxW - radius, boxY);
+    ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + radius);
+    ctx.lineTo(boxX + boxW, boxY + boxH - radius);
+    ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - radius, boxY + boxH);
+    ctx.lineTo(boxX + radius, boxY + boxH);
+    ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - radius);
+    ctx.lineTo(boxX, boxY + radius);
+    ctx.quadraticCurveTo(boxX, boxY, boxX + radius, boxY);
+    ctx.closePath();
+
+    ctx.fillStyle = bgFill;
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.lineWidth = style === "cinema-white" ? 1.5 : 2.5;
+    ctx.strokeStyle = borderStroke;
+    ctx.stroke();
+
+    // Texto con contorno sutil para legibilidad
+    ctx.fillStyle = textFill;
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+    ctx.lineWidth = 3;
+    const startY = boxY + padY + lineHeight / 2;
+    lines.forEach((line, idx) => {
+      const y = startY + idx * lineHeight;
+      ctx.strokeText(line, canvasW / 2, y);
+      ctx.fillText(line, canvasW / 2, y);
+    });
+
+    ctx.restore();
+  };
 
   // Formato de aspect ratio para el reproductor
   const isVertical = project.format === "9:16";
   const isSquare = project.format === "1:1";
 
-  // Función para exportar el Video Master real (sincronizado con los planos actuales en Render)
+  // Función para exportar el Video Master real (sincronizado con los planos actuales y CON subtítulos quemados si están activos)
   const handleExportComposedVideo = async () => {
     if (exporting) return;
     setExporting(true);
     setExportProgress(5);
 
     const safeBaseName = (project.title || "clonecinema").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const hasAnySubtitleText = shots.some((s) => Boolean(getShotSubtitleText(s)));
+    const needsCanvasSubtitleBurn =
+      subtitlesEnabled && hasAnySubtitleText && !masterMatchesSelectedSubs;
 
     try {
-      // 1. Si el Master ensamblado en servidor coincide 100% con los videos actuales de Render, descarga directa MP4
-      if (isMasterFresh && masterVideoUrl) {
+      // 1. Descarga directa MP4 cuando el Master del servidor ya coincide 100% con planos Y subtítulos pedidos
+      if (isMasterFresh && masterVideoUrl && !needsCanvasSubtitleBurn) {
         setExportProgress(35);
         const filename = `${safeBaseName}_master_final.mp4`;
         try {
@@ -351,15 +473,145 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
         return;
       }
 
-      // 2. Composición en vivo real en el navegador con TODOS los planos renderizados actuales + audios
+      // 1B. Si tenemos Master fresco en servidor pero faltan subtítulos quemados (o se cambió estilo), quemar subtítulos sobre el Master ya sincronizado
+      if (isMasterFresh && masterVideoUrl && needsCanvasSubtitleBurn) {
+        const canvas = document.createElement("canvas");
+        canvas.width = isVertical ? 480 : isSquare ? 640 : 832;
+        canvas.height = isVertical ? 832 : isSquare ? 640 : 480;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas 2D no disponible");
+
+        const stream = canvas.captureStream(24);
+        const offVideo = document.createElement("video");
+        offVideo.crossOrigin = "anonymous";
+        offVideo.playsInline = true;
+        offVideo.muted = false;
+        offVideo.volume = 1.0;
+
+        let audioCtx: AudioContext | null = null;
+        try {
+          const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+          if (AudioCtx) {
+            audioCtx = new AudioCtx();
+            const dest = audioCtx.createMediaStreamDestination();
+            const srcNode = audioCtx.createMediaElementSource(offVideo);
+            srcNode.connect(dest);
+            dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+          }
+        } catch (audioErr) {
+          console.warn("Master audio capture fallback:", audioErr);
+        }
+
+        const preferredMime =
+          MediaRecorder.isTypeSupported("video/mp4;codecs=avc1,mp4a.40.2")
+            ? "video/mp4;codecs=avc1,mp4a.40.2"
+            : MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+            ? "video/webm;codecs=vp9,opus"
+            : "video/webm";
+
+        const recorder = new MediaRecorder(stream, {
+          mimeType: preferredMime,
+          videoBitsPerSecond: 3_000_000,
+        });
+        const chunks: BlobPart[] = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        const recordingDone = new Promise<Blob>((resolve) => {
+          recorder.onstop = () => resolve(new Blob(chunks, { type: preferredMime }));
+        });
+
+        await new Promise<void>((resolve) => {
+          let rafId = 0;
+          const cleanup = () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            offVideo.onended = null;
+            offVideo.onerror = null;
+          };
+
+          const drawFrame = () => {
+            if (offVideo.ended || offVideo.paused) return;
+            const curT = offVideo.currentTime || 0;
+            const dur = offVideo.duration || totalDuration || 1;
+            setExportProgress(Math.min(96, Math.max(8, Math.round((curT / dur) * 95))));
+
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            if (offVideo.videoWidth > 0 && offVideo.videoHeight > 0) {
+              const scale = Math.max(canvas.width / offVideo.videoWidth, canvas.height / offVideo.videoHeight);
+              const dw = offVideo.videoWidth * scale;
+              const dh = offVideo.videoHeight * scale;
+              ctx.drawImage(offVideo, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+            }
+
+            // Buscar subtítulo del plano activo en el segundo curT
+            const matchedRange =
+              shotRanges.find((r) => curT >= r.start && curT < r.end) ||
+              shotRanges[shotRanges.length - 1];
+            const activeSub = getShotSubtitleText(matchedRange?.shot);
+            if (subtitlesEnabled && activeSub) {
+              drawSubtitleOnCanvas(ctx, canvas.width, canvas.height, activeSub, subtitleStyle);
+            }
+
+            rafId = requestAnimationFrame(drawFrame);
+          };
+
+          offVideo.onended = () => {
+            cleanup();
+            resolve();
+          };
+          offVideo.onerror = () => {
+            cleanup();
+            resolve();
+          };
+          offVideo.onloadeddata = () => {
+            if (audioCtx && audioCtx.state === "suspended") {
+              void audioCtx.resume().catch(() => {});
+            }
+            recorder.start(250);
+            offVideo
+              .play()
+              .then(() => drawFrame())
+              .catch(() => {
+                cleanup();
+                resolve();
+              });
+          };
+          offVideo.src = `${masterVideoUrl}?v=${Date.now()}`;
+          offVideo.load();
+        });
+
+        if (recorder.state !== "inactive") recorder.stop();
+        const finalBlob = await recordingDone;
+        if (audioCtx) void audioCtx.close().catch(() => {});
+        setExportProgress(100);
+
+        const ext = preferredMime.includes("mp4") ? "mp4" : "webm";
+        const blobUrl = URL.createObjectURL(finalBlob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = `${safeBaseName}_con_subtitulos.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+        return;
+      }
+
+      // 2. Composición en vivo real en el navegador con TODOS los planos renderizados actuales + audios + subtítulos
       const renderedShots = shots.filter((s) => !!s.videoUrl);
       if (renderedShots.length === 0) {
         alert("Aún no hay clips de video disponibles para descargar. Renderiza al menos un plano en la pestaña Render.");
         return;
       }
 
-      // Si solo hay 1 plano renderizado y no hay audio separado, descargarlo directamente como MP4
-      if (renderedShots.length === 1 && !project.audio?.narrationUrl && !project.audio?.musicUrl) {
+      // Si solo hay 1 plano renderizado y no hay audio separado ni subtítulos activos, descargarlo directamente como MP4
+      if (
+        renderedShots.length === 1 &&
+        !project.audio?.narrationUrl &&
+        !project.audio?.musicUrl &&
+        (!subtitlesEnabled || !getShotSubtitleText(renderedShots[0]))
+      ) {
         const res = await fetch(`${renderedShots[0].videoUrl}?v=${Date.now()}`);
         if (res.ok) {
           const blob = await res.blob();
@@ -464,6 +716,7 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
             offVideo.onerror = null;
           };
 
+          const shotSub = getShotSubtitleText(s);
           const drawFrame = () => {
             if (offVideo.ended || offVideo.paused) return;
             ctx.fillStyle = "#000";
@@ -473,6 +726,9 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
               const dw = offVideo.videoWidth * scale;
               const dh = offVideo.videoHeight * scale;
               ctx.drawImage(offVideo, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+            }
+            if (subtitlesEnabled && shotSub) {
+              drawSubtitleOnCanvas(ctx, canvas.width, canvas.height, shotSub, subtitleStyle);
             }
             rafId = requestAnimationFrame(drawFrame);
           };
@@ -670,8 +926,8 @@ export function MasterVideoPlayer({ project }: MasterVideoPlayerProps) {
             <span>{currentShot?.seconds || 3}s</span>
           </div>
 
-          {/* Subtítulos Virales Dinámicos */}
-          {subtitlesEnabled && subtitleText && (
+          {/* Subtítulos Virales Dinámicos (se ocultan si el Master actual ya los trae quemados en el mismo estilo) */}
+          {subtitlesEnabled && subtitleText && !(playMasterVideo && masterVideoUrl && masterMatchesSelectedSubs) && (
             <div className="absolute bottom-8 left-0 right-0 z-20 flex justify-center px-4 pointer-events-none">
               <div
                 className={`max-w-[90%] text-center uppercase transition-all duration-200 transform scale-100 ${

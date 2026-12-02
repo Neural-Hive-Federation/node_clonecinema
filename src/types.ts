@@ -198,6 +198,8 @@ export interface PublishKit {
   coverUrl?: string;
   masterVideoUrl?: string;
   masterShotsHash?: string;
+  masterHasSubtitles?: boolean;
+  masterSubtitleStyle?: "viral-yellow" | "cyber-neon" | "cinema-white";
 }
 
 export interface SourceMeta {

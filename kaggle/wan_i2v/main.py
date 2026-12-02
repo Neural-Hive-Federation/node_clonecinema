@@ -319,12 +319,115 @@ def process_single_shot(pipe, shot_cfg: dict, width: int, height: int, fps: int)
     }
 
 
+def render_subtitle_overlay_png(text: str, width: int, height: int, out_path: str) -> bool:
+    """
+    Genera una imagen PNG transparente (RGBA) del tamaño exacto del video con el subtítulo
+    estilo viral-yellow (caja negra redondeada + borde amarillo + texto amarillo negrita).
+    100% compatible con UTF-8/español y sin depender de libass/freetype en FFmpeg.
+    """
+    clean = " ".join((text or "").strip().split()).upper()
+    if not clean:
+        return False
+
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        import textwrap
+
+        img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+
+        is_vertical = height >= width
+        font_size = max(18, int(width * (0.044 if is_vertical else 0.032)))
+        font = None
+        font_candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+        ]
+        for fp in font_candidates:
+            if os.path.exists(fp):
+                try:
+                    font = ImageFont.truetype(fp, font_size)
+                    break
+                except Exception:
+                    pass
+        if font is None:
+            font = ImageFont.load_default()
+
+        pad_x = int(font_size * 0.85)
+        pad_y = int(font_size * 0.55)
+        max_text_w = int(width * 0.84) - pad_x * 2
+
+        # Word wrap basado en ancho real en píxeles
+        words = clean.split(" ")
+        lines = []
+        curr = ""
+        for w in words:
+            cand = f"{curr} {w}".strip()
+            bbox = draw.textbbox((0, 0), cand, font=font)
+            if (bbox[2] - bbox[0]) <= max_text_w or not curr:
+                curr = cand
+            else:
+                lines.append(curr)
+                curr = w
+        if curr:
+            lines.append(curr)
+
+        if not lines:
+            lines = textwrap.wrap(clean, width=26)
+
+        line_heights = []
+        line_widths = []
+        for ln in lines:
+            bb = draw.textbbox((0, 0), ln, font=font)
+            line_widths.append(bb[2] - bb[0])
+            line_heights.append(max(font_size, bb[3] - bb[1]))
+
+        line_gap = int(font_size * 0.30)
+        total_text_h = sum(line_heights) + line_gap * max(0, len(lines) - 1)
+        box_w = min(int(width * 0.92), max(line_widths) + pad_x * 2)
+        box_h = total_text_h + pad_y * 2
+        box_x = (width - box_w) // 2
+        box_y = height - box_h - int(height * 0.08)
+        radius = max(10, int(font_size * 0.55))
+
+        draw.rounded_rectangle(
+            [box_x, box_y, box_x + box_w, box_y + box_h],
+            radius=radius,
+            fill=(0, 0, 0, 218),
+            outline=(250, 204, 21, 235),
+            width=max(2, int(width * 0.004)),
+        )
+
+        y_cursor = box_y + pad_y
+        for idx, ln in enumerate(lines):
+            lw = line_widths[idx]
+            tx = (width - lw) // 2
+            draw.text(
+                (tx, y_cursor),
+                ln,
+                font=font,
+                fill=(253, 224, 71, 255),
+                stroke_width=2,
+                stroke_fill=(0, 0, 0, 235),
+            )
+            y_cursor += line_heights[idx] + line_gap
+
+        img.save(out_path, "PNG")
+        return True
+    except Exception as e:
+        print(f"⚠️ [Subtitle PNG Warning]: {e}")
+        return False
+
+
 def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> str | None:
     """
     Ensambla automáticamente la película Master completa del proyecto en Supabase
-    uniendo TODOS los planos renderizados en orden + locución + música de fondo,
-    y guarda publish.masterVideoUrl + publish.masterShotsHash para que la pestaña
-    Publicar y su botón Descargar siempre apunten a la obra maestra real en curso.
+    uniendo TODOS los planos renderizados en orden + subtítulos virales quemados + locución + música de fondo,
+    y guarda publish.masterVideoUrl + publish.masterShotsHash + publish.masterHasSubtitles para que la pestaña
+    Publicar y su botón Descargar siempre entreguen la obra maestra con subtítulos.
     """
     project_id = PAYLOAD.get("project_id")
     supabase_url = PAYLOAD.get("supabase_url") or os.environ.get("SUPABASE_URL") or "https://micjwzatshemmovaneix.supabase.co"
@@ -333,7 +436,7 @@ def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> 
         return None
 
     try:
-        print("\n🎬 [MASTER AUTO-ASSEMBLY] Ensamblando película Master completa con todos los planos...")
+        print("\n🎬 [MASTER AUTO-ASSEMBLY] Ensamblando película Master completa con todos los planos y subtítulos...")
         get_req = urllib.request.Request(
             f"{supabase_url}/rest/v1/projects?id=eq.{project_id}&select=*",
             headers={"apikey": supabase_key, "Authorization": f"Bearer {supabase_key}"}
@@ -354,6 +457,7 @@ def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> 
         work_dir = "/kaggle/working/master_build"
         os.makedirs(work_dir, exist_ok=True)
         concat_lines = []
+        burned_any_subtitle = False
 
         for s in rendered:
             num = s.get("number", 0)
@@ -364,12 +468,32 @@ def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> 
                 dl_req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(dl_req, timeout=60) as r, open(local_raw, "wb") as f:
                     f.write(r.read())
+
+            sub_text = (
+                s.get("dialogue")
+                or s.get("voiceover")
+                or s.get("onScreenText")
+                or s.get("action")
+                or ""
+            ).strip()
+            sub_png = os.path.join(work_dir, f"sub_shot_{num}.png")
+            has_sub = render_subtitle_overlay_png(sub_text, width, height, sub_png) if sub_text else False
+
             norm_path = os.path.join(work_dir, f"norm_shot_{num}.mp4")
-            subprocess.run([
-                "ffmpeg", "-y", "-i", local_raw,
-                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-an", norm_path
-            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if has_sub:
+                burned_any_subtitle = True
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", local_raw, "-i", sub_png,
+                    "-filter_complex",
+                    f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}[base];[base][1:v]overlay=0:0[vout]",
+                    "-map", "[vout]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-an", norm_path
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", local_raw,
+                    "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-an", norm_path
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             concat_lines.append(f"file '{norm_path}'")
 
         concat_txt = os.path.join(work_dir, "concat.txt")
@@ -449,6 +573,8 @@ def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> 
         publish = proj.get("publish") or {}
         publish["masterVideoUrl"] = master_public_url
         publish["masterShotsHash"] = shots_hash
+        publish["masterHasSubtitles"] = burned_any_subtitle
+        publish["masterSubtitleStyle"] = "viral-yellow"
 
         patch_req = urllib.request.Request(
             f"{supabase_url}/rest/v1/projects?id=eq.{project_id}",
