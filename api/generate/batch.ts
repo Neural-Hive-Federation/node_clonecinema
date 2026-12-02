@@ -60,9 +60,16 @@ async function pushKaggleScript(params: {
   }
 
   const data = (await res.json()) as any;
+  const parsedVersion = Number(data?.versionNumber);
+  if (data?.error || !Number.isInteger(parsedVersion) || parsedVersion <= 0) {
+    const detail = data?.error || "versionNumber ausente";
+    throw new Error(
+      `Kaggle no aceptó el lote de video (${detail}). Verifica si hay otra sesión congelada en Kaggle Active Events.`
+    );
+  }
   return {
     ref: data.ref || params.slug,
-    versionNumber: data.versionNumber,
+    versionNumber: parsedVersion,
   };
 }
 
@@ -188,26 +195,44 @@ export default async function handler(req: any, res: any) {
           }
         }
 
-        const basePrompt = (s.videoPrompt || "").trim() || "Cinematic motion";
+        const basePrompt = (s.videoPrompt || s.action || s.imagePrompt || "").trim() || "Smooth cinematic motion";
         const dur = Number(s.seconds || s.duration) || 4;
         // Fórmula inequívoca Wan: cada clip aporta ~2.1s (33 frames a 16fps)
         // 8s -> 4 clips, 10s -> 5 clips, 6s -> 3 clips, 4s -> 2 clips, 2s -> 1 clip
         const totalClips = Math.max(1, Math.min(8, Math.ceil((dur - 0.2) / 2.1)));
 
+        const isExplicitRunway =
+          /\b(pasarela|runway|catwalk|desfile|model walking|modelo de pasarela|fashion show)\b/i.test(
+            `${pData.title || ""} ${pData.brief || ""} ${s.title || ""} ${basePrompt}`
+          );
+
         const chainPrompts: string[] = [];
         for (let i = 0; i < totalClips; i++) {
           const phase = i + 1;
           let mod = "";
-          if (totalClips === 1) {
-            mod = "smooth backward tracking camera, gentle forward catwalk stride, poised calm posture, natural fabric movement, steady eye-level shot";
-          } else if (i === 0) {
-            mod = "smooth backward tracking camera, model walking forward with graceful steady steps, calm elegant posture, soft natural fabric motion";
-          } else if (i === totalClips - 1) {
-            mod = `continuous graceful forward stride, smooth deceleration into poised elegant pause, steady eye-level camera, phase ${phase}`;
-          } else if (phase === Math.ceil(totalClips / 2)) {
-            mod = `steady elegant catwalk locomotion, calm confident runway gaze, fabric flowing with gentle natural physics, phase ${phase}`;
+          if (isExplicitRunway) {
+            if (totalClips === 1) {
+              mod = "smooth backward tracking camera, gentle forward catwalk stride, poised calm posture, natural fabric movement, steady eye-level shot";
+            } else if (i === 0) {
+              mod = "smooth backward tracking camera, model walking forward with graceful steady steps, calm elegant posture, soft natural fabric motion";
+            } else if (i === totalClips - 1) {
+              mod = `continuous graceful forward stride, smooth deceleration into poised elegant pause, steady eye-level camera, phase ${phase}`;
+            } else if (phase === Math.ceil(totalClips / 2)) {
+              mod = `steady elegant catwalk locomotion, calm confident runway gaze, fabric flowing with gentle natural physics, phase ${phase}`;
+            } else {
+              mod = `continuous seamless catwalk walk forward, steady rhythmic footsteps, soft natural clothing physics, fluid body motion, phase ${phase}`;
+            }
           } else {
-            mod = `continuous seamless catwalk walk forward, steady rhythmic footsteps, soft natural clothing physics, fluid body motion, phase ${phase}`;
+            // Flujo general cinematográfico (comerciales, SaaS, talleres, macros, caricaturas, storytelling)
+            if (totalClips === 1) {
+              mod = "smooth cinematic camera motion, natural realistic movement matching the exact scene, crisp focus, high visual continuity";
+            } else if (i === 0) {
+              mod = "smooth subtle cinematic camera push, natural realistic motion faithful to the scene, steady framing, crisp detail";
+            } else if (i === totalClips - 1) {
+              mod = `continuous fluid motion settling smoothly into a crisp hero frame, consistent lighting and physics, phase ${phase}`;
+            } else {
+              mod = `continuous seamless cinematic progression, subtle natural movement faithful to the scene, steady lighting and high detail, phase ${phase}`;
+            }
           }
           chainPrompts.push(`${basePrompt}, ${mod}`);
         }

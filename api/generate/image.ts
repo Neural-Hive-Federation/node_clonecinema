@@ -592,8 +592,9 @@ def main() -> None:
                 and l_img is not None
                 and (c_img is not None or p_img is not None)
             )
+            item_use_i2i = item_use_studio or (d_img is not None) or bool(item.get("allow_collage_img2img", False))
 
-            print(f"[clonecinema] [Lote {idx + 1}/{len(batch_items)}] seed={item_seed} | refs={item_has_refs} | studio={item_use_studio}")
+            print(f"[clonecinema] [Lote {idx + 1}/{len(batch_items)}] seed={item_seed} | studio={item_use_studio} | i2i={item_use_i2i}")
             generator = torch.Generator("cuda").manual_seed(item_seed)
 
             if item_use_studio:
@@ -617,7 +618,7 @@ def main() -> None:
                 bg_clean = Image.blend(out_img, bg_with_shadows, 0.72)
                 fg_sharp = Image.blend(init_image, out_img, 0.08)
                 out_img = Image.composite(fg_sharp, bg_clean, crisp_subject_alpha)
-            elif item_has_refs:
+            elif item_use_i2i and item_has_refs:
                 if d_img:
                     init_image = ImageOps.fit(d_img.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
                 else:
@@ -634,6 +635,8 @@ def main() -> None:
                 )
                 out_img = res.images[0]
             else:
+                # Escena Creativa General: Text-to-Image puro fiel al encuadre, acción y prompt del plano
+                # (evita clonar el retrato de casting al 75% del lienzo sobre cada escena).
                 res = base_pipe(
                     prompt=item_prompt,
                     negative_prompt=item_neg,
@@ -700,6 +703,8 @@ def main() -> None:
     bg_with_shadows = None
     effective_strength = strength
 
+    use_i2i_mode = use_studio_ad_compositor or (direct_init_img is not None) or bool(PAYLOAD.get("allow_collage_img2img", False))
+
     if use_studio_ad_compositor:
         print("[clonecinema] Ejecutando ETAPA 1: Recorte quirurgico + Montaje en Set + Light-Wrap Editorial...")
         init_image, raw_subject_mask, bg_with_shadows = studio_compose_ad_scene(
@@ -709,7 +714,7 @@ def main() -> None:
         crisp_subject_alpha = raw_subject_mask.filter(ImageFilter.GaussianBlur(0.6))
         effective_strength = 0.22
         pipe = get_i2i_pipe()
-    elif has_refs:
+    elif use_i2i_mode and has_refs:
         print(f"[clonecinema] Modo IMAGE-TO-IMAGE / MULTI-REFERENCIA activo (strength={strength})")
         if direct_init_img:
             init_image = ImageOps.fit(direct_init_img.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
@@ -718,7 +723,7 @@ def main() -> None:
 
         pipe = get_i2i_pipe()
     else:
-        print("[clonecinema] Modo TEXT-TO-IMAGE estándar activo")
+        print("[clonecinema] Modo TEXT-TO-IMAGE Creativo General activo (100% fiel al encuadre y prompt del plano)")
         pipe = base_pipe
 
     for idx in range(count):
@@ -726,7 +731,7 @@ def main() -> None:
         generator = torch.Generator("cuda").manual_seed(cur_seed)
         print(f"[clonecinema] Generando imagen {idx + 1}/{count} con seed {cur_seed}...")
 
-        if has_refs:
+        if use_i2i_mode and has_refs:
             res = pipe(
                 prompt=prompt,
                 image=init_image,

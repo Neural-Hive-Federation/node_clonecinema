@@ -6,7 +6,7 @@ import { uploadImageFile } from "../../lib/imageUpload";
 import { useSession } from "../../context/SessionContext";
 import { uid } from "../../lib/project";
 import { Field, FORMAT_CLASS, Section, Spinner, EmptyState, ImageLightbox } from "../ui";
-import { synthesizeShotPrompt, getAdStage1Status } from "../../lib/coherence";
+import { synthesizeShotPrompt, getAdStage1Status, isNonPersonMacroShot } from "../../lib/coherence";
 
 export function StoryboardTab({
   project,
@@ -88,25 +88,41 @@ export function StoryboardTab({
     }
 
     const shotText = `${targetShot.title} ${targetShot.camera} ${targetShot.action} ${targetShot.imagePrompt}`.toLowerCase();
+    const isMacroNoPerson = isNonPersonMacroShot(shotText);
+    const mentionsHumanSubject =
+      /\b(designer|diseñador|operari|supervisor|woman|man|person|modelo|protagonista|character|actor|actriz|smiling|over-the-shoulder|holding)\b/i.test(
+        shotText
+      );
 
-    // 1. Personaje asignado explícitamente o por coincidencia
-    let char = targetShot.characterId !== undefined
-      ? (targetShot.characterId ? project.characters.find((c) => c.id === targetShot.characterId) : undefined)
-      : project.characters.find((c) => shotText.includes(c.name.toLowerCase())) ||
-        project.characters.find((c) => Boolean(c.avatarUrl));
+    // 1. Personaje: nunca forzar protagonista en planos macro/producto/interfaz sin personas
+    let char = isMacroNoPerson
+      ? undefined
+      : targetShot.characterId !== undefined
+        ? (targetShot.characterId ? project.characters.find((c) => c.id === targetShot.characterId) : undefined)
+        : project.characters.find((c) => shotText.includes(c.name.toLowerCase())) ||
+          (mentionsHumanSubject ? project.characters.find((c) => Boolean(c.avatarUrl)) : undefined);
 
-    // 2. Localización / Set asignado explícitamente o por coincidencia
-    let loc = targetShot.locationId !== undefined
-      ? (targetShot.locationId ? project.locations.find((l) => l.id === targetShot.locationId) : undefined)
-      : project.locations.find((l) => shotText.includes(l.name.toLowerCase())) ||
-        project.locations.find((l) => Boolean(l.imageUrl));
+    // 2. Localización / Set asignado explícitamente o por coincidencia (omitir en macros abstractos de estudio)
+    let loc = isMacroNoPerson
+      ? undefined
+      : targetShot.locationId !== undefined
+        ? (targetShot.locationId ? project.locations.find((l) => l.id === targetShot.locationId) : undefined)
+        : project.locations.find((l) => shotText.includes(l.name.toLowerCase())) ||
+          project.locations.find((l) => Boolean(l.imageUrl));
 
-    // 3. Prop asignado explícitamente o por coincidencia
+    // 3. Prop asignado explícitamente o por coincidencia de palabras clave significativas
     let prop = targetShot.propId !== undefined
       ? (targetShot.propId ? project.props.find((p) => p.id === targetShot.propId) : undefined)
       : project.props.find((p) => {
           const pName = p.name.toLowerCase();
-          return shotText.includes(pName) || (pName.includes("mapa") && (shotText.includes("mapa") || shotText.includes("map")));
+          if (shotText.includes(pName)) return true;
+          const keywords = pName
+            .split(/[^a-záéíóúñ0-9]+/i)
+            .filter((w) => w.length >= 4 && !["para", "como", "guía", "guia", "coretextil", "producto", "objeto"].includes(w));
+          if (keywords.some((kw) => shotText.includes(kw))) return true;
+          if ((pName.includes("smartphone") || pName.includes("celular")) && /\b(smartphone|celular|tel[eé]fono|m[oó]vil|phone)\b/i.test(shotText)) return true;
+          if (pName.includes("tablet") && /\b(tablet|ipad|pantalla t[aá]ctil)\b/i.test(shotText)) return true;
+          return pName.includes("mapa") && (shotText.includes("mapa") || shotText.includes("map"));
         });
 
     const hasAnyRef = Boolean(char?.avatarUrl || loc?.imageUrl || prop?.imageUrl);

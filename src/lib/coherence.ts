@@ -94,9 +94,26 @@ export function synthesizePropPrompt(prop: PropItem, globalStyle?: string): stri
 }
 
 /**
+ * Detecta si un plano es puramente macro / producto / interfaz / piezas / escenario sin personas.
+ * Evita inyectar un retrato humano a la fuerza en planos de producto o diagramas 2D.
+ */
+export function isNonPersonMacroShot(text: string): boolean {
+  const t = text.toLowerCase();
+  const hasMacroOrObjectCue =
+    /\b(macro|floating 2d|pattern pieces|cotton seam|hud callout|blueprint|exploded garment|product shot|flatlay|textile pattern|uniones y m[áa]quinas|secuencia paso a paso|interfaz|pantalla sola|objeto solo)\b/i.test(
+      t
+    );
+  const explicitlyMentionsPerson =
+    /\b(woman|man|designer|operator|supervisor|person|people|girl|boy|model|actor|protagonist|diseñador|operari|modelo|persona|protagonista|smiling to camera|over-the-shoulder|holding|looking puzzled)\b/i.test(
+      t
+    );
+  return hasMacroOrObjectCue && !explicitlyMentionsPerson;
+}
+
+/**
  * SINTETIZADOR MAESTRO DE PLANO (SHOT COHERENCE SYNTHESIZER):
- * Ensambla dinámicamente el Actor, Set, Prop y Acción en un prompt cohesivo
- * para que NINGÚN modelo genere a ciegas.
+ * Orden SCENE-FIRST optimizado para la ventana primaria de 77 tokens de CLIP (Playground v2.5 / SDXL):
+ * Primero la acción y encuadre real del plano (`imagePrompt`), luego anclas concisas de actor/prop/set.
  */
 export function synthesizeShotPrompt(
   shot: Shot,
@@ -107,67 +124,64 @@ export function synthesizeShotPrompt(
     prop?: PropItem;
   }
 ): string {
-  const char = refsData?.char || (shot.characterId ? project.characters.find((c) => c.id === shot.characterId) : undefined);
+  const shotRawText = `${shot.title || ""} ${shot.camera || ""} ${shot.action || ""} ${shot.imagePrompt || ""}`;
+  const isMacroNoPerson = isNonPersonMacroShot(shotRawText);
+
+  const rawChar = refsData?.char || (shot.characterId ? project.characters.find((c) => c.id === shot.characterId) : undefined);
+  const char = isMacroNoPerson ? undefined : rawChar;
   const loc = refsData?.loc || (shot.locationId ? project.locations.find((l) => l.id === shot.locationId) : undefined);
   const prop = refsData?.prop || (shot.propId ? project.props.find((p) => p.id === shot.propId) : undefined);
 
-  const styleContext = project.style || "High-end 3D animated film (Pixar/DreamWorks aesthetic)";
-  const parts: string[] = [`Style: ${styleContext}.`];
+  const parts: string[] = [];
 
-  // 1. Inyección de Identidad del Actor
+  // 1. PRIORIDAD ABSOLUTA (Tokens 1-45 de CLIP): La escena visual real del plano
+  if (shot.imagePrompt && shot.imagePrompt.trim().length > 10) {
+    parts.push(`${shot.imagePrompt.trim()}.`);
+  } else {
+    const cameraAngle = shot.camera || "Cinematic eye-level shot";
+    const actionBeat = shot.action || shot.title || "Subject in dynamic scene";
+    parts.push(`${cameraAngle}. ${actionBeat}.`);
+  }
+
+  // 2. Ancla concisa del personaje (solo si el plano realmente lleva personaje)
   if (char) {
     const isNonHuman = isNonHumanCharacter(`${char.name} ${char.description}`);
     const loraTrigger = char.loraConfig?.triggerWord ? `, ${char.loraConfig.triggerWord}` : "";
     if (isNonHuman) {
       const cleanDesc = sanitizeNonHumanText(char.description);
-      let characterAnatomy = `Main Character: ${char.name} (${cleanDesc}), wearing ${char.wardrobe || "signature attire"}${loraTrigger}. Anthropomorphic stylized 3D animated humanoid creature with cartoon features.`;
-      
+      let characterAnatomy = `Character: ${char.name} (${cleanDesc}), wearing ${char.wardrobe || "signature attire"}${loraTrigger}. Stylized 3D animated humanoid creature.`;
+
       const charLower = `${char.name} ${char.description}`.toLowerCase();
       if (charLower.includes("cebolla") || charLower.includes("onion")) {
-        characterAnatomy = `Main Character: Mamá Cebolla, an anthropomorphic living yellow onion bulb character. A large round yellow onion vegetable for a head with crisp golden peel and a pointed sprout tip, bald onion surface with zero hair, expressive cartoon eyes and mouth directly on the onion skin. Small compact body wearing a purple blouse and kitchen apron.`;
+        characterAnatomy = `Character: Mamá Cebolla, anthropomorphic living yellow onion bulb character with golden peel, sprout tip, zero hair, cartoon eyes and mouth on onion skin, purple blouse and apron.`;
       } else if (charLower.includes("patata") || charLower.includes("papa") || charLower.includes("potato")) {
-        characterAnatomy = `Main Character: Papá Patata, an anthropomorphic living potato character. An organic brown russet potato for a head with starchy dimpled peel, bald surface with zero hair, friendly cartoon eyes and mouth directly on the potato. Stout body wearing a flannel shirt.`;
+        characterAnatomy = `Character: Papá Patata, anthropomorphic living brown russet potato character, zero hair, cartoon eyes and mouth on potato skin, flannel shirt.`;
       }
       parts.push(characterAnatomy);
     } else {
-      parts.push(
-        `Main Character: ${char.name} (${char.description}), wearing ${char.wardrobe || "signature clothing"}${loraTrigger}. Consistent facial likeness and build.`
-      );
+      const wardrobeBit = char.wardrobe ? `, wearing ${char.wardrobe}` : "";
+      parts.push(`Subject: ${char.name}${wardrobeBit}${loraTrigger}.`);
     }
   }
 
-  // 2. Inyección del Set / Entorno
-  if (loc) {
-    parts.push(
-      `Environment & Setting: inside ${loc.name} (${loc.description}), ${loc.timeOfDay} lighting mood, consistent interior architecture and props in background.`
-    );
-  }
-
-  // 3. Inyección del Prop / Objeto Heroico
+  // 3. Prop heroico (conciso para no saturar CLIP)
   if (prop) {
-    parts.push(
-      `Hero Prop: ${prop.name} (${prop.description}) is clearly visible and interactively used in the scene.`
-    );
+    parts.push(`Featured object: ${prop.name}.`);
   }
 
-  // 4. Cámara, Encuadre y Acción del Plano
-  const cameraAngle = shot.camera || "Cinematic eye-level shot";
-  const actionBeat = shot.action || shot.title || "Subject in dynamic pose";
-  parts.push(`Camera Framing: ${cameraAngle}. Action: ${actionBeat}.`);
-
-  // 5. Prompt de Imagen base si aporta detalles visuales adicionales
-  if (shot.imagePrompt && shot.imagePrompt.trim().length > 10) {
-    parts.push(`Scene Details: ${shot.imagePrompt}.`);
+  // 4. Entorno (conciso)
+  if (loc && !isMacroNoPerson) {
+    parts.push(`Setting: ${loc.name}, ${loc.timeOfDay || "natural cinematic"} lighting.`);
   }
 
-  // 6. Calidad y Coherencia Cinematográfica
+  // 5. Estilo y calidad final
   const isPhotorealAd = project.mode === "ad" && (!char || !isNonHumanCharacter(`${char.name} ${char.description}`));
   if (isPhotorealAd) {
-    parts.push(
-      "Photorealistic editorial commercial photography, seamless studio lighting, natural ground shadows, ultra sharp fabric and facial details, 8k resolution, masterpiece."
-    );
+    parts.push("Photorealistic commercial cinema photography, sharp focus, authentic lighting, 8k uhd.");
+  } else if (project.style) {
+    parts.push(`Style: ${project.style}. Cinematic film still, sharp detail, 8k.`);
   } else {
-    parts.push("Cinematic film still, high narrative continuity, volumetric lighting, highly detailed 3D render, 8k resolution, masterpiece.");
+    parts.push("Cinematic film still, high narrative continuity, volumetric lighting, 8k masterpiece.");
   }
 
   return parts.join(" ");
