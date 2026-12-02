@@ -528,14 +528,16 @@ def main() -> None:
     has_refs = bool(char_img or loc_img or prop_img or direct_init_img)
     ref_count = sum(1 for x in [char_img, loc_img, prop_img, direct_init_img] if x is not None)
     prop_dup = is_same_image_ref(char_b64, prop_b64, char_img, prop_img)
+    # Etapa 1 Catálogo Exacto (RMBG-1.4 cutout) SOLO cuando el Director Router lo pide explícitamente
+    # (ej. pasarelas de moda / catálogos de prenda exacta), nunca a ciegas en anuncios generales o caricaturas.
     use_studio_ad_compositor = (
-        project_mode == "ad"
+        bool(PAYLOAD.get("use_studio_exact", False))
         and direct_init_img is None
         and loc_img is not None
         and (char_img is not None or prop_img is not None)
     )
     print(f"[clonecinema] Referencias activas: {ref_count} (Actor: {bool(char_img)}, Set: {bool(loc_img)}, Prop: {bool(prop_img)}, PropDup: {prop_dup})")
-    print(f"[clonecinema] Etapa 1 Studio Ad Compositor: {'ACTIVO' if use_studio_ad_compositor else 'ESTANDAR'}")
+    print(f"[clonecinema] Etapa 1 Studio Ad Compositor: {'ACTIVO (Catálogo Exacto)' if use_studio_ad_compositor else 'ESTANDAR (Escena Creativa General)'}")
     print("=" * 60)
 
     t_load_start = time.time()
@@ -773,24 +775,40 @@ export default async function handler(req: any, res: any) {
       processReferenceImage(references?.prop, supabase),
     ]);
 
-    // 🧠 DIRECTOR INTELIGENTE DE CLONECINEMA:
-    // Decide automáticamente entre:
-    // - Etapa 1 Catálogo Exacto (RMBG-1.4 + Light-Wrap en clonecinema-flux-image): 0% alteración de prenda/producto.
-    // - Motor Multi-Referencia Generativo (OmniGen2 / FLUX.1 Kontext en clonecinema-flux-1-redux-multi-reference):
-    //   cuando el usuario pide re-posar a la actriz, cambiar vestuario o sostener props nuevos.
+    // 🧠 DIRECTOR INTELIGENTE DE CLONECINEMA (General para cualquier nicho: Caricaturas, Tech, Moda, Comerciales):
+    // 1. Escena Creativa General (default para anuncios generales, SaaS, caricaturas, storytelling):
+    //    Playground v2.5 respetando 100% el encuadre, acción y prompt del plano (sin pegar recortes rígidos).
+    // 2. Catálogo Exacto (RMBG-1.4 + Light-Wrap): SOLO cuando el usuario lo elige explícitamente
+    //    ("studio_exact") o cuando en modo Auto el prompt es claramente una pasarela / catálogo exacto de ropa.
+    // 3. Multi-Ref Creativo (OmniGen2 / FLUX.1 Kontext): SOLO cuando el usuario lo elige explícitamente
+    //    ("multiref_creative") o pide cambio de vestuario / re-pose explícita (ej. "traje de baño", "otro vestuario").
     const requestedEngine = typeof engineMode === "string" ? engineMode.toLowerCase() : "auto";
     const hasSubjectRef = Boolean(charRef || propRef);
-    const wantsCreativeReposeOrOutfit =
-      /\b(sentad[ao]|sitting|seated|recostad[ao]|acostad[ao]|traje de ba[ñn]o|bikini|swimsuit|swimwear|piscina|poolside|swimming pool|sof[aá]|couch|sosteniendo|holding|copa|vino|wine glass|taza|bebiendo|drinking|cambiando ropa|otro vestuario|new outfit|otra pose|different pose|saltando|jumping)\b/i.test(
+    const isFashionCatalogPrompt =
+      /\b(pasarela|runway|catwalk|desfile|lookbook|cat[aá]logo de ropa|alta costura|model walking|modelo de pasarela)\b/i.test(
+        prompt
+      );
+    const wantsExplicitOutfitOrRepose =
+      /\b(traje de ba[ñn]o|bikini|swimsuit|swimwear|cambiando ropa|otro vestuario|new outfit|otra pose|different pose)\b/i.test(
         prompt
       );
 
+    const useStudioExact =
+      requestedEngine === "studio_exact" ||
+      (requestedEngine === "auto" &&
+        mode === "ad" &&
+        !isStylizedOrNonHuman &&
+        isFashionCatalogPrompt &&
+        Boolean(locRef) &&
+        hasSubjectRef);
+
     const useMultiRefCreative =
       numCount === 1 &&
+      !useStudioExact &&
       (requestedEngine === "multiref_creative" ||
         requestedEngine === "omnigen2" ||
         requestedEngine === "flux_kontext" ||
-        (requestedEngine === "auto" && hasSubjectRef && wantsCreativeReposeOrOutfit));
+        (requestedEngine === "auto" && hasSubjectRef && wantsExplicitOutfitOrRepose && !isStylizedOrNonHuman));
 
     const multiRefScriptPath = path.join(process.cwd(), "kaggle", "flux_redux", "main.py");
     const canRunMultiRefKernel = useMultiRefCreative && fs.existsSync(multiRefScriptPath);
@@ -802,17 +820,26 @@ export default async function handler(req: any, res: any) {
       ? "CloneCinema FLUX.1 Redux Multi-Reference"
       : "CloneCinema Flux image";
 
+    // En escenas creativas generales con referencias, usar strength más creativo (0.76) para que respete
+    // el encuadre y la acción de cada plano en lugar de clonar rígidamente el retrato de casting.
+    const resolvedStrength = useStudioExact
+      ? 0.22
+      : typeof strength === "number"
+        ? (requestedEngine === "creative_general" || (requestedEngine === "auto" && !useStudioExact) ? Math.max(strength, 0.76) : strength)
+        : 0.76;
+
     const payload = {
       job_id: jobId,
       count: numCount,
       engine: requestedEngine === "flux_kontext" ? "flux_kontext" : "omnigen2",
+      use_studio_exact: useStudioExact,
       prompt: enrichedPrompt,
       negative_prompt: resolvedNegative,
       aspect_ratio: aspectRatio || "16:9",
       character_image_b64: charRef,
       location_image_b64: locRef,
       prop_image_b64: propRef,
-      strength: typeof strength === "number" ? strength : 0.65,
+      strength: resolvedStrength,
       mode: typeof mode === "string" ? mode : "clone",
       hf_token: process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || undefined,
       seed: Math.floor(Math.random() * 100000),
@@ -826,7 +853,7 @@ export default async function handler(req: any, res: any) {
 
     const routedEngineLabel = canRunMultiRefKernel
       ? (requestedEngine === "flux_kontext" ? "flux_kontext_4bit" : "omnigen2_multiref")
-      : (mode === "ad" && locRef && hasSubjectRef ? "studio_ad_rmbg14" : "playground_v25");
+      : (useStudioExact && locRef && hasSubjectRef ? "studio_ad_rmbg14" : "playground_v25");
 
     console.log(
       `[Director Router] Job ${jobId} -> ${targetSlug} (engine=${routedEngineLabel}, requested=${requestedEngine}, mode=${mode})`

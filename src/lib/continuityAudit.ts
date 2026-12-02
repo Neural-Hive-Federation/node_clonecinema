@@ -54,8 +54,9 @@ function matchesEntityWord(text: string, entity: string): boolean {
       }
     }
   }
-  // Evitar falsos positivos por sub-cadenas (ej. "arma" dentro de "armadura" o "armazón")
-  const regex = new RegExp(`\\b${entity}\\b`, "i");
+  // Evitar falsos positivos por sub-cadenas incluso con tildes (ej. "collar" dentro de "collarín" o "auto" dentro de "automático")
+  const escaped = entity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "iu");
   return regex.test(text);
 }
 

@@ -57,19 +57,31 @@ export function CastTab({
 
   const [busyVoiceId, setBusyVoiceId] = useState<string | null>(null);
 
-  // Sincronización inteligente de Actrices y Diseños para Catálogos / Anuncios de Moda
+  // Herramienta OPCIONAL (solo manual, nunca automática) para catálogos de moda / pasarela multi-look
   const shotsWithImages = (project.shots || []).filter((s) => Boolean(s.imageUrl));
+  const isFashionRunwayProject = /pasarela|runway|catwalk|desfile|lookbook|cat[aá]logo de ropa|alta costura/i.test(
+    `${project.title || ""} ${project.brief || ""} ${project.style || ""} ${(project.locations || []).map((l) => l.name).join(" ")}`
+  );
 
   const handleSyncFashionCast = () => {
     if (shotsWithImages.length === 0) return;
+    if (
+      (project.characters?.length || 0) > 0 ||
+      (project.props?.length || 0) > 0
+    ) {
+      const ok = window.confirm(
+        `¿Reemplazar tu reparto y props actuales usando las ${shotsWithImages.length} imágenes de los planos como looks de catálogo? (Tus personajes y props actuales serán sobrescritos).`
+      );
+      if (!ok) return;
+    }
 
     const newCharacters: Character[] = shotsWithImages.map((s, idx) => {
       const existingChr = project.characters?.[idx];
       return {
         id: s.characterId || existingChr?.id || uid("chr"),
-        name: `Modelo Actriz ${s.number}: ${s.title || `Look ${s.number}`}`,
-        role: "Actriz / Modelo de Pasarela",
-        description: s.action || `Modelo luciendo el look ${s.number} en la pasarela`,
+        name: `Look / Modelo ${s.number}: ${s.title || `Plano ${s.number}`}`,
+        role: "Modelo de Catálogo",
+        description: s.action || `Modelo presentando look ${s.number}`,
         color: "#c8fa5a",
         avatarUrl: s.imageUrl,
         castingVariations: [s.imageUrl!],
@@ -80,9 +92,9 @@ export function CastTab({
       const existingProp = project.props?.[idx];
       return {
         id: s.propId || existingProp?.id || uid("prp"),
-        name: `Diseño Textil ${s.number}: ${s.title || `Look ${s.number}`}`,
-        category: "Diseño Textil Héroe",
-        description: s.voiceover || `Prenda de alta costura Look ${s.number}`,
+        name: `Prenda / Look ${s.number}: ${s.title || `Plano ${s.number}`}`,
+        category: "Prenda de Catálogo",
+        description: s.voiceover || `Prenda principal del plano ${s.number}`,
         color: "#eab308",
         imageUrl: s.imageUrl,
       };
@@ -104,13 +116,6 @@ export function CastTab({
       shots: updatedShots,
     });
   };
-
-  // Auto-sincronizar si hay múltiples fotos en los planos pero falta poblar el reparto
-  React.useEffect(() => {
-    if (shotsWithImages.length >= 2 && (project.characters || []).length <= 1) {
-      handleSyncFashionCast();
-    }
-  }, [shotsWithImages.length, project.characters?.length]);
 
   const setCharacters = (characters: Character[]) => patch({ characters });
   const setLocations = (locations: LocationRef[]) => patch({ locations });
@@ -339,14 +344,14 @@ export function CastTab({
           subtitle="Referencias bloqueadas: genera una hoja de casting con 4 variaciones y elige tu rostro favorito."
           action={
             <div className="flex items-center gap-2">
-              {shotsWithImages.length >= 2 && (
+              {isFashionRunwayProject && shotsWithImages.length >= 2 && (
                 <button
                   type="button"
                   className="btn btn-ghost text-[11px] text-signal border border-signal/40 bg-signal/10 hover:bg-signal/20 transition flex items-center gap-1.5"
                   onClick={handleSyncFashionCast}
-                  title="Vincular automáticamente cada plano con su actriz y diseño correspondiente"
+                  title="Opcional (solo catálogo de moda): vincular las fotos de cada plano como looks"
                 >
-                  <Sparkles size={13} /> Vincular {shotsWithImages.length} Actrices y Diseños
+                  <Sparkles size={13} /> Importar {shotsWithImages.length} Looks de Catálogo
                 </button>
               )}
               <button

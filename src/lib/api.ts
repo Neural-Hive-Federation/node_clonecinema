@@ -218,7 +218,7 @@ export async function generateImage(
   negativePrompt?: string,
   autoRetry: boolean = true,
   mode?: string,
-  engineMode?: "auto" | "studio_exact" | "multiref_creative"
+  engineMode?: "auto" | "creative_general" | "studio_exact" | "multiref_creative"
 ): Promise<string> {
   if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
   const data = await post<{
