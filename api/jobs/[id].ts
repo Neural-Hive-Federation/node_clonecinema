@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { uploadBufferToR2 } from "../_r2.js";
 
 export const config = {
   maxDuration: 60,
@@ -299,14 +300,21 @@ export default async function handler(req: any, res: any) {
                 const isMp4 = ext.toLowerCase() === "mp4";
                 const contentType = isWebp ? "image/webp" : isMp4 ? "video/mp4" : "video/webm";
                 const filename = `comfy_video_${job.id}_${Date.now()}.${ext}`;
-
-                await supabase.storage.from("videos").upload(filename, buf, {
+                const r2Url = await uploadBufferToR2({
+                  key: `videos/${filename}`,
+                  body: buf,
                   contentType,
-                  upsert: true,
                 });
 
-                const { data: pubData } = supabase.storage.from("videos").getPublicUrl(filename);
-                const finalUrl = pubData?.publicUrl || downloadUrl;
+                let finalUrl = r2Url || "";
+                if (!finalUrl) {
+                  await supabase.storage.from("videos").upload(filename, buf, {
+                    contentType,
+                    upsert: true,
+                  });
+                  const { data: pubData } = supabase.storage.from("videos").getPublicUrl(filename);
+                  finalUrl = pubData?.publicUrl || downloadUrl;
+                }
 
                 await supabase
                   .from("ai_jobs")
@@ -423,12 +431,21 @@ export default async function handler(req: any, res: any) {
                   if (vRes.ok) {
                     const vBuf = Buffer.from(await vRes.arrayBuffer());
                     const vName = `kaggle_${job.id}_var_${i}_${Date.now()}.png`;
-                    const { error: vUpErr } = await supabase.storage
-                      .from("keyframes")
-                      .upload(vName, vBuf, { contentType: "image/png", upsert: true });
-                    if (!vUpErr) {
-                      const { data: vPub } = supabase.storage.from("keyframes").getPublicUrl(vName);
-                      if (vPub?.publicUrl) uploadedUrls.push(vPub.publicUrl);
+                    const r2VarUrl = await uploadBufferToR2({
+                      key: `keyframes/${vName}`,
+                      body: vBuf,
+                      contentType: "image/png",
+                    });
+                    if (r2VarUrl) {
+                      uploadedUrls.push(r2VarUrl);
+                    } else {
+                      const { error: vUpErr } = await supabase.storage
+                        .from("keyframes")
+                        .upload(vName, vBuf, { contentType: "image/png", upsert: true });
+                      if (!vUpErr) {
+                        const { data: vPub } = supabase.storage.from("keyframes").getPublicUrl(vName);
+                        if (vPub?.publicUrl) uploadedUrls.push(vPub.publicUrl);
+                      }
                     }
                   }
                 } catch (e) {
@@ -473,24 +490,34 @@ export default async function handler(req: any, res: any) {
             const buf = Buffer.from(await mediaRes.arrayBuffer());
             const bucketName = isVideo ? "videos" : "keyframes";
             const ext = isVideo ? "mp4" : "png";
+            const contentType = isVideo ? "video/mp4" : "image/png";
             const filename = `kaggle_${isVideo ? "video_" : ""}${job.id}_${Date.now()}.${ext}`;
 
-            const { error: upErr } = await supabase.storage
-              .from(bucketName)
-              .upload(filename, buf, {
-                contentType: isVideo ? "video/mp4" : "image/png",
-                upsert: true,
-              });
+            const r2MediaUrl = await uploadBufferToR2({
+              key: `${bucketName}/${filename}`,
+              body: buf,
+              contentType,
+            });
 
-            if (upErr) {
-              console.error("[Storage Upload Error]:", upErr);
+            let finalUrl = r2MediaUrl || "";
+            if (!finalUrl) {
+              const { error: upErr } = await supabase.storage
+                .from(bucketName)
+                .upload(filename, buf, {
+                  contentType,
+                  upsert: true,
+                });
+
+              if (upErr) {
+                console.error("[Storage Upload Error]:", upErr);
+              }
+
+              const { data: pubData } = supabase.storage
+                .from(bucketName)
+                .getPublicUrl(filename);
+
+              finalUrl = pubData?.publicUrl || mediaFile.url;
             }
-
-            const { data: pubData } = supabase.storage
-              .from(bucketName)
-              .getPublicUrl(filename);
-
-            const finalUrl = pubData?.publicUrl || mediaFile.url;
 
             // Actualizar estado del job en base de datos
             await supabase

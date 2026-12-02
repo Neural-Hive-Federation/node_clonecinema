@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
+import { uploadBufferToR2 } from "../_r2.js";
 
 export const config = {
   maxDuration: 60,
@@ -298,8 +299,17 @@ async function processImageSource(imageSource?: string | null, supabase?: any): 
       .jpeg({ quality: 80 })
       .toBuffer();
 
+    const fileName = `temp_i2v_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
+    const r2Url = await uploadBufferToR2({
+      key: `keyframes/${fileName}`,
+      body: compressedBuf,
+      contentType: "image/jpeg",
+    });
+    if (r2Url) {
+      return { url: r2Url, buffer: compressedBuf };
+    }
+
     if (supabase) {
-      const fileName = `temp_i2v_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
       const { error: upErr } = await supabase.storage.from("keyframes").upload(fileName, compressedBuf, {
         contentType: "image/jpeg",
         upsert: true,

@@ -146,39 +146,75 @@ def load_pipeline():
     return pipe
 
 
+def upload_bytes_to_r2(object_key: str, data: bytes, content_type: str = "video/mp4") -> str | None:
+    """Sube un archivo a Cloudflare R2 vía Worker Gateway ($0 egress ilimitado)."""
+    gateway = (PAYLOAD.get("r2_gateway_url") or os.environ.get("R2_GATEWAY_URL") or "").rstrip("/")
+    secret = PAYLOAD.get("r2_upload_secret") or os.environ.get("R2_UPLOAD_SECRET") or ""
+    bucket = PAYLOAD.get("r2_bucket_name") or os.environ.get("R2_BUCKET_NAME") or "clonecinema-media"
+    if not gateway or not secret:
+        return None
+    try:
+        clean_key = object_key.lstrip("/")
+        req = urllib.request.Request(
+            f"{gateway}/upload/{bucket}/{clean_key}",
+            data=data,
+            headers={
+                "X-Upload-Key": secret,
+                "Content-Type": content_type,
+                "User-Agent": "CloneCinema/1.0",
+            },
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+            if info.get("publicUrl"):
+                print(f"☁️ [Cloudflare R2 Upload] {clean_key} -> {info['publicUrl']}")
+                return info["publicUrl"]
+    except Exception as e:
+        print(f"⚠️ [Cloudflare R2 Warning] fallback a Supabase: {e}")
+    return None
+
+
 def upload_shot_to_supabase(video_path: str, shot_num: int, duration_sec: float, project_id: str = None):
-    """Sube el video recién ensamblado a Supabase Storage y actualiza el proyecto en tiempo real."""
+    """Sube el video recién ensamblado a Cloudflare R2 (o Supabase Storage fallback) y actualiza el proyecto en tiempo real."""
     if not project_id:
         project_id = PAYLOAD.get("project_id", "prj-7tegh8l")
         
-    supabase_url = "https://micjwzatshemmovaneix.supabase.co"
-    supabase_key = os.environ.get("SUPABASE_KEY") or base64.b64decode("c2Jfc2VjcmV0XzFPOXV4QnoyM080cEhUYWxXVkdObHdfYU5HT09MQjU=").decode("utf-8")
+    supabase_url = PAYLOAD.get("supabase_url") or os.environ.get("SUPABASE_URL") or "https://micjwzatshemmovaneix.supabase.co"
+    supabase_key = PAYLOAD.get("supabase_key") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
     filename = f"p{shot_num}_master_4s_{int(time.time())}.mp4"
     
     try:
-        upload_url = f"{supabase_url}/storage/v1/object/videos/{filename}"
         with open(video_path, "rb") as f:
             v_data = f.read()
-            
-        req = urllib.request.Request(
-            upload_url,
-            data=v_data,
-            headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
-                "Content-Type": "video/mp4"
-            },
-            method="POST"
-        )
-        try:
-            with urllib.request.urlopen(req) as resp:
-                print(f"🚀 [Supabase Upload] Plano {shot_num} subido exitosamente: {resp.status}")
-        except Exception:
-            req.method = "PUT"
-            with urllib.request.urlopen(req) as resp:
-                print(f"🚀 [Supabase Upload PUT] Plano {shot_num} subido: {resp.status}")
-                
-        public_url = f"{supabase_url}/storage/v1/object/public/videos/{filename}"
+
+        # 1. Prioridad: Cloudflare R2 ($0 egress)
+        public_url = upload_bytes_to_r2(f"videos/{filename}", v_data, "video/mp4")
+
+        # 2. Respaldo: Supabase Storage
+        if not public_url and supabase_key:
+            upload_url = f"{supabase_url}/storage/v1/object/videos/{filename}"
+            req = urllib.request.Request(
+                upload_url,
+                data=v_data,
+                headers={
+                    "apikey": supabase_key,
+                    "Authorization": f"Bearer {supabase_key}",
+                    "Content-Type": "video/mp4"
+                },
+                method="POST"
+            )
+            try:
+                with urllib.request.urlopen(req) as resp:
+                    print(f"🚀 [Supabase Upload] Plano {shot_num} subido exitosamente: {resp.status}")
+            except Exception:
+                req.method = "PUT"
+                with urllib.request.urlopen(req) as resp:
+                    print(f"🚀 [Supabase Upload PUT] Plano {shot_num} subido: {resp.status}")
+            public_url = f"{supabase_url}/storage/v1/object/public/videos/{filename}"
+
+        if not public_url or not supabase_key:
+            return public_url
         
         # Actualizar el proyecto en la base de datos de forma dinámica
         get_req = urllib.request.Request(
@@ -555,21 +591,25 @@ def assemble_and_upload_master_video(width: int, height: int, fps: int = 16) -> 
         with open(final_master, "rb") as f:
             m_data = f.read()
 
-        up_req = urllib.request.Request(
-            f"{supabase_url}/storage/v1/object/videos/{master_filename}",
-            data=m_data,
-            headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
-                "Content-Type": "video/mp4",
-                "x-upsert": "true",
-            },
-            method="POST"
-        )
-        with urllib.request.urlopen(up_req, timeout=90) as resp:
-            print(f"🚀 [Master Upload] {master_filename} subido con éxito: {resp.status}")
+        # 1. Prioridad: Cloudflare R2 ($0 egress ilimitado)
+        master_public_url = upload_bytes_to_r2(f"videos/{master_filename}", m_data, "video/mp4")
 
-        master_public_url = f"{supabase_url}/storage/v1/object/public/videos/{master_filename}"
+        # 2. Respaldo: Supabase Storage
+        if not master_public_url:
+            up_req = urllib.request.Request(
+                f"{supabase_url}/storage/v1/object/videos/{master_filename}",
+                data=m_data,
+                headers={
+                    "apikey": supabase_key,
+                    "Authorization": f"Bearer {supabase_key}",
+                    "Content-Type": "video/mp4",
+                    "x-upsert": "true",
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(up_req, timeout=90) as resp:
+                print(f"🚀 [Master Upload] {master_filename} subido con éxito: {resp.status}")
+            master_public_url = f"{supabase_url}/storage/v1/object/public/videos/{master_filename}"
         publish = proj.get("publish") or {}
         publish["masterVideoUrl"] = master_public_url
         publish["masterShotsHash"] = shots_hash

@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import fs from "fs";
 import path from "path";
 import sharp from "sharp";
+import { uploadBufferToR2 } from "../_r2.js";
 
 export const config = {
   maxDuration: 60,
@@ -101,6 +102,13 @@ async function uploadBase64ToStorage(supabase: any, base64Str: string, shotId: s
       .toBuffer();
 
     const fileName = `shot_${shotId}_${Date.now()}.jpg`;
+    const r2Url = await uploadBufferToR2({
+      key: `keyframes/${fileName}`,
+      body: compressedBuf,
+      contentType: "image/jpeg",
+    });
+    if (r2Url) return r2Url;
+
     const { error: upErr } = await supabase.storage.from("keyframes").upload(fileName, compressedBuf, {
       contentType: "image/jpeg",
       upsert: true,
@@ -234,6 +242,9 @@ export default async function handler(req: any, res: any) {
       project_id: projectId,
       supabase_url: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "",
       supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "",
+      r2_gateway_url: process.env.R2_GATEWAY_URL || "",
+      r2_upload_secret: process.env.R2_UPLOAD_SECRET || "",
+      r2_bucket_name: process.env.R2_BUCKET_NAME || "clonecinema-media",
       mode: "batch_shots",
       aspect_ratio: aspectRatio,
       fps: Number(fps) || 16,

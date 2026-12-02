@@ -1,6 +1,7 @@
 import { GoogleGenAI, Modality } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { uploadBufferToR2 } from "../_r2.js";
 
 function pcmToWav(pcm: Buffer, sampleRate = 24000, channels = 1, bits = 16): Buffer {
   const header = Buffer.alloc(44);
@@ -73,11 +74,21 @@ async function getLiveVoiceStudioGateway(supabase: any): Promise<{ online: boole
 }
 
 async function uploadAudioToSupabase(buffer: Buffer, contentType: string, ext = "mp3"): Promise<string | null> {
+  const fileName = `voices/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+
+  // 1. Prioridad: Cloudflare R2 (egress $0 ilimitado)
+  const r2Url = await uploadBufferToR2({
+    key: `audio/${fileName}`,
+    body: buffer,
+    contentType,
+  });
+  if (r2Url) return r2Url;
+
+  // 2. Respaldo: Supabase Storage
   const supabase = getSupabaseClient();
   if (!supabase) return null;
 
   try {
-    const fileName = `voices/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
     const { error: uploadError } = await supabase.storage.from("audio").upload(fileName, buffer, {
       contentType,
       upsert: true,

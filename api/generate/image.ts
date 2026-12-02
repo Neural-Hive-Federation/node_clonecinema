@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
+import { uploadBufferToR2 } from "../_r2.js";
 
 export const config = {
   maxDuration: 60,
@@ -692,9 +693,17 @@ async function processReferenceImage(ref?: string | null, supabase?: any): Promi
       .jpeg({ quality: 65 })
       .toBuffer();
 
-    // Subir a Supabase Storage para evitar inflar el script de Kaggle (>1MB límite)
+    // 1. Prioridad: Cloudflare R2 (egress $0 ilimitado)
+    const refPath = `refs/ref_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
+    const r2Url = await uploadBufferToR2({
+      key: `keyframes/${refPath}`,
+      body: compressedBuf,
+      contentType: "image/jpeg",
+    });
+    if (r2Url) return r2Url;
+
+    // 2. Respaldo: Supabase Storage para evitar inflar el script de Kaggle (>1MB límite)
     if (supabase) {
-      const refPath = `refs/ref_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`;
       const { error: upErr } = await supabase.storage.from("keyframes").upload(refPath, compressedBuf, {
         contentType: "image/jpeg",
         upsert: true,
