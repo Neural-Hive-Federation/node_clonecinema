@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, Film, FolderOpen, MessageSquare, Mic, X } from "lucide-react";
 import type { Project, Mode, ProjectUpdater, StudioTab, TrendingWinner } from "./types";
 import { PRESET_PROJECTS, RADAR_SOCIAL_PRESET } from "./data/presets";
@@ -113,6 +113,9 @@ export default function App() {
       });
   };
 
+  const cloudHydratedRef = useRef(false);
+  const dirtyProjectIdsRef = useRef<Set<string>>(new Set());
+
   const active = useMemo(() => {
     return projects.find((p) => p.id === activeId) || projects[0];
   }, [projects, activeId]);
@@ -127,8 +130,8 @@ export default function App() {
       .then((d) => setHasApiKey(!!d.hasApiKey))
       .catch(() => setHasApiKey(false));
 
-    // Sincronizar proyectos desde la nube (Supabase) al arrancar
-    fetch("/api/projects/sync")
+    // Sincronizar proyectos desde la nube (Supabase) al arrancar — prioridad por fecha más reciente (updatedAt)
+    fetch("/api/projects/sync", { cache: "no-store" })
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.projects) && data.projects.length) {
@@ -139,17 +142,23 @@ export default function App() {
               if (!local) {
                 map.set(remote.id, remote);
               } else {
+                const remoteMs = Date.parse(remote.updatedAt || remote.updated_at || "") || 0;
+                const localMs = Date.parse(local.updatedAt || "") || 0;
                 const localVideos = local.shots?.filter((s: any) => !!s.videoUrl).length || 0;
                 const remoteVideos = remote.shots?.filter((s: any) => !!s.videoUrl).length || 0;
                 const localHasHeavyB64 = JSON.stringify(local).length > 300000;
-                if (remoteVideos >= localVideos || localHasHeavyB64) {
+
+                // Si la nube es más reciente (ej. keyframes regenerados o editados desde otro dispositivo),
+                // la nube SIEMPRE gana sobre el localStorage viejo.
+                if (remoteMs > localMs || (remoteMs === localMs && remoteVideos >= localVideos) || localHasHeavyB64) {
                   map.set(remote.id, {
                     ...local,
                     ...remote,
+                    updatedAt: remote.updatedAt || remote.updated_at || local.updatedAt,
                     masterVideoUrl:
                       remote.masterVideoUrl ||
                       remote.publish?.masterVideoUrl ||
-                      local.masterVideoUrl ||
+                      (remoteMs > localMs ? undefined : local.masterVideoUrl) ||
                       (local.id === "prj-radar-social"
                         ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4"
                         : undefined),
@@ -161,7 +170,10 @@ export default function App() {
           });
         }
       })
-      .catch(() => { });
+      .catch(() => { })
+      .finally(() => {
+        cloudHydratedRef.current = true;
+      });
   }, []);
 
   useEffect(() => {
@@ -173,23 +185,38 @@ export default function App() {
       setStorageFull(true);
     }
 
-    if (active) {
+    // NUNCA sobreescribir Supabase automáticamente al montar con localStorage viejo:
+    // solo sincronizar cuando el usuario editó este proyecto después de hidratar la nube.
+    if (active && cloudHydratedRef.current && dirtyProjectIdsRef.current.has(active.id)) {
+      const targetId = active.id;
+      const snapshot = active;
       const timer = setTimeout(() => {
+        dirtyProjectIdsRef.current.delete(targetId);
         fetch("/api/projects/sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ project: active }),
-        }).catch(() => { });
-      }, 2500);
+          body: JSON.stringify({ project: snapshot }),
+        })
+          .then((r) => r.json())
+          .then((res) => {
+            if (res?.skippedStale && res?.project) {
+              setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)));
+            }
+          })
+          .catch(() => { });
+      }, 1500);
       return () => clearTimeout(timer);
     }
   }, [projects, activeId, active]);
 
   function updateProject(next: Project) {
-    setProjects((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+    const stamped = { ...next, updatedAt: new Date().toISOString() };
+    dirtyProjectIdsRef.current.add(stamped.id);
+    setProjects((prev) => prev.map((p) => (p.id === stamped.id ? stamped : p)));
   }
 
   const patchProject: ProjectUpdater = (update) => {
+    if (active?.id) dirtyProjectIdsRef.current.add(active.id);
     setProjects((prev) =>
       prev.map((p) =>
         p.id === active?.id
@@ -213,6 +240,7 @@ export default function App() {
     const project = createEmptyProject(mode);
     project.name = "Proyecto sin título";
     project.chat = [];
+    dirtyProjectIdsRef.current.add(project.id);
     setProjects((prev) => [project, ...prev]);
     setActiveId(project.id);
     setView("chat");

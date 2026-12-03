@@ -112,19 +112,30 @@ export default async function handler(req: any, res: any) {
 
       const row = toDbRow(project);
 
-      // SERIE X ELITE: Evitar que clientes frontend con estado desactualizado
-      // sobreescriban planos o el masterVideoUrl que ya fueron renderizados y guardados en DB
+      // SERIE X ELITE: Evitar que pestañas con localStorage viejo sobreescriban
+      // una versión más reciente guardada en la nube (Supabase).
       const { data: existing } = await supabase
         .from("projects")
-        .select("shots, publish")
+        .select("*")
         .eq("id", project.id)
         .maybeSingle();
 
       if (existing) {
+        const existingMs = Date.parse(existing.updated_at || "") || 0;
+        const clientMs = Date.parse(project.updatedAt || project.updated_at || "") || 0;
+        if (existingMs > 0 && clientMs > 0 && existingMs > clientMs + 2000) {
+          return res.status(200).json({
+            success: true,
+            skippedStale: true,
+            project: fromDbRow(existing),
+          });
+        }
+
         if (Array.isArray(existing.shots)) {
           row.shots = (row.shots || []).map((newShot: any) => {
             const oldShot = existing.shots.find((os: any) => os.id === newShot.id || os.number === newShot.number);
-            if (oldShot && oldShot.videoUrl && !newShot.videoUrl) {
+            const sameKeyframe = oldShot && oldShot.imageUrl && oldShot.imageUrl === newShot.imageUrl;
+            if (sameKeyframe && oldShot.videoUrl && !newShot.videoUrl && newShot.status !== "idle") {
               return {
                 ...newShot,
                 videoUrl: oldShot.videoUrl,
