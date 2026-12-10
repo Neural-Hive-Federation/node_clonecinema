@@ -4,7 +4,8 @@ import type { Project, ProjectUpdater, Shot } from "../../types";
 import { isPaymentRequired, startVideo, videoStatus, waitForJobFull, cancelVideoJob } from "../../lib/api";
 import { extractLastFrameFromVideo } from "../../lib/videoUtils";
 import { buildBatchPayload } from "../../lib/frameChainer";
-import { getAdStage1Status } from "../../lib/coherence";
+import { getAdStage1Status } from "../../modes/ad/stage1";
+import { getMode } from "../../modes/registry";
 import { useSession } from "../../context/SessionContext";
 import { FORMAT_CLASS, Section, Spinner } from "../ui";
 
@@ -712,7 +713,7 @@ export function RenderTab({
         </div>
       )}
 
-      {project.mode === "ad" && (() => {
+      {getMode(project.mode).capabilities.stage1Gate && (() => {
         const pendingStage1 = (project.shots || []).filter((s) => !getAdStage1Status(s, project).readyForWan);
         if (pendingStage1.length === 0) return null;
         return (

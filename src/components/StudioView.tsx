@@ -21,6 +21,7 @@ import { CastTab } from "./tabs/CastTab";
 import { AudioTab } from "./tabs/AudioTab";
 import { RenderTab } from "./tabs/RenderTab";
 import { PublishTab } from "./tabs/PublishTab";
+import { RpgStudioView } from "../modes/rpg/RpgStudioView";
 
 const TABS: { id: StudioTab; label: string; icon: React.ReactNode }[] = [
   { id: "script", label: "Guion & ADN", icon: <FileText size={14} /> },
@@ -37,15 +38,29 @@ export function StudioView({
   onTab,
   patch,
   onBackToChat,
+  onOpenChat,
 }: {
   project: Project;
   tab: StudioTab;
   onTab: (tab: StudioTab) => void;
   patch: ProjectUpdater;
   onBackToChat: () => void;
+  onOpenChat?: () => void;
 }) {
   const [openAudit, setOpenAudit] = useState(false);
   const [isPreflightForRender, setIsPreflightForRender] = useState(false);
+
+  // Modo RPG: vista propia, sin pestañas basadas en `shots`.
+  if (project.mode === "rpg") {
+    return (
+      <RpgStudioView
+        project={project}
+        patch={patch}
+        onBackToChat={onBackToChat}
+        onOpenChat={onOpenChat || onBackToChat}
+      />
+    );
+  }
 
   const issues = runContinuityAudit(project);
   const warningCount = issues.filter(

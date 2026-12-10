@@ -1,5 +1,8 @@
 import type { AuthUser } from "./lib/supabase";
 
+/** Modos de producción del backend. */
+export type Mode = "clone" | "ad" | "saga" | "rpg";
+
 export interface RequestBilling {
   /** Créditos descontados en esta petición (0 si el cobro está desactivado). */
   charged: number;

@@ -163,7 +163,7 @@ export function CastTab({
     setError(null);
     setStatusNotice("Enviando solicitud de casting a Kaggle GPU...");
     try {
-      const { prompt, negativePrompt } = getCharacterPrompts(character, project.style);
+      const { prompt, negativePrompt } = getCharacterPrompts(character, project.style, project.mode);
 
       // Se envían 4 solicitudes independientes en paralelo con el mismo prompt optimizado para Playground v2.5
       const urls = await generateImageVariations(
@@ -209,7 +209,7 @@ export function CastTab({
     setError(null);
     setStatusNotice("Enviando solicitud de set a Kaggle GPU...");
     try {
-      const prompt = synthesizeLocationPrompt(location, project.style);
+      const prompt = synthesizeLocationPrompt(location, project.style, project.mode);
       const negativePrompt = "people, human, person, woman, girl, model, face, body, crowd, futuristic, sci-fi, neon, glowing laser, 3d render, cartoon, deformed, low quality";
       const imageUrl = await generateImage(
         prompt,
@@ -244,7 +244,7 @@ export function CastTab({
     setError(null);
     setStatusNotice("Enviando solicitud de prop a Kaggle GPU...");
     try {
-      const prompt = synthesizePropPrompt(prop, project.style);
+      const prompt = synthesizePropPrompt(prop, project.style, project.mode);
       const imageUrl = await generateImage(
         prompt,
         "1:1",

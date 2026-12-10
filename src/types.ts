@@ -69,7 +69,9 @@ export interface TrendingResponse {
   telemetry: ScoutTelemetry;
 }
 
-export type Mode = "clone" | "ad" | "saga";
+import type { RpgEpisodePlan, RpgGameState } from "./modes/rpg/types";
+
+export type Mode = "clone" | "ad" | "saga" | "rpg";
 
 export type Format = "9:16" | "16:9" | "1:1";
 
@@ -176,6 +178,8 @@ export interface PropItem {
   category: string;
   color?: string;
   imageUrl?: string;
+  /** Foto de referencia subida por el usuario (producto real). */
+  referenceImage?: string;
 }
 
 export interface AudioPlan {
@@ -247,6 +251,11 @@ export interface Project {
   publish?: PublishKit;
   masterVideoUrl?: string;
   chat: ChatMessage[];
+  /**
+   * Estado de campaña del modo "rpg" (HUD, afinidades, banderas, episodio).
+   * Los otros modos lo dejan vacío y siguen usando `shots`.
+   */
+  gameState?: RpgGameState;
   createdAt: string;
   updatedAt: string;
 }
@@ -276,6 +285,11 @@ export interface ChatResponse {
   reply: string;
   plan?: PlanPayload;
   mode: "gemini" | "local";
+  modeId?: Mode;
+  /** Solo modo rpg: episodio completo (nunca usa `plan`). */
+  episodePlan?: RpgEpisodePlan;
+  /** Solo modo rpg: estado de campaña que se guarda en `projects.game_state`. */
+  gameState?: RpgGameState;
   warning?: string;
 }
 

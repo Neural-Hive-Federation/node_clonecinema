@@ -166,7 +166,7 @@ export async function runFullAutoPilot(
       const mainChar = currentProject.characters[0];
       addLog(`Diseñando aspecto de ${mainChar.name}...`);
       try {
-        const { prompt: charPrompt, negativePrompt } = getCharacterPrompts(mainChar, currentProject.style);
+        const { prompt: charPrompt, negativePrompt } = getCharacterPrompts(mainChar, currentProject.style, currentProject.mode);
         const avatarUrl = await generateImage(charPrompt, currentProject.format, undefined, undefined, undefined, undefined, negativePrompt);
         if (avatarUrl) {
           currentProject.characters[0] = { ...mainChar, avatarUrl };
@@ -182,7 +182,7 @@ export async function runFullAutoPilot(
       const mainLoc = currentProject.locations[0];
       addLog(`Diseñando concepto del set: «${mainLoc.name}»...`);
       try {
-        const locPrompt = synthesizeLocationPrompt(mainLoc, currentProject.style);
+        const locPrompt = synthesizeLocationPrompt(mainLoc, currentProject.style, currentProject.mode);
         const locImgUrl = await generateImage(locPrompt, currentProject.format);
         if (locImgUrl) {
           currentProject.locations[0] = { ...mainLoc, imageUrl: locImgUrl };
@@ -198,7 +198,7 @@ export async function runFullAutoPilot(
       const mainProp = currentProject.props[0];
       addLog(`Diseñando objeto héroe: «${mainProp.name}»...`);
       try {
-        const propPrompt = synthesizePropPrompt(mainProp, currentProject.style);
+        const propPrompt = synthesizePropPrompt(mainProp, currentProject.style, currentProject.mode);
         const propImgUrl = await generateImage(propPrompt, currentProject.format);
         if (propImgUrl) {
           currentProject.props[0] = { ...mainProp, imageUrl: propImgUrl };

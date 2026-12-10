@@ -1,0 +1,362 @@
+import { Router } from "express";
+import type { Project } from "../../../src/types";
+import type {
+  RpgCampaignState,
+  RpgChoiceLetter,
+  RpgChoiceOption,
+  RpgEpisodePlan,
+  RpgGameState,
+} from "../../../src/modes/rpg/types";
+import { generateWithFallback, getGenAI, parseJson } from "../../lib/gemini";
+import { detectPlatform } from "../../lib/linkMeta";
+import { resolveUser } from "../../lib/supabase";
+import { getEpisodeJob, loadPersistedRender, startEpisodeRender } from "./executor";
+import { sadtalkerStatus, shutdownSadtalkerNode } from "./sadtalkerClient";
+import type { ModeHandlers, ModeModule } from "../types";
+import {
+  RPG_ACT_BEATS,
+  RPG_DEFAULTS,
+  RPG_GENRE_DEFAULT,
+  applyChoiceToCampaign,
+  buildLocalEpisode,
+  createCampaignState,
+  normalizeEpisodePlan,
+  rpgAnalyzePrompt,
+  rpgDirectorPrompt,
+  rpgLocalChatReply,
+} from "./prompt";
+import { rpgChatSchema, rpgEpisodePlanSchema } from "./schema";
+
+/* ------------------------------------------------------------------ *
+ * Módulo del modo (contrato común de server/modes)
+ * ------------------------------------------------------------------ */
+
+export const rpgModule: ModeModule = {
+  id: "rpg",
+  label: "RPG Interactivo",
+  hint: "Aventuras por episodios con decisiones A/B/C y HUD",
+  beats: RPG_ACT_BEATS,
+  defaults: RPG_DEFAULTS,
+  planSchema: rpgEpisodePlanSchema,
+  chatSchema: rpgChatSchema,
+  // El plan local del RPG es un episodio completo, no un storyboard de `Shot`.
+  buildLocalPlan: (input) =>
+    buildLocalEpisode({
+      brief: input.brief,
+      format: input.format,
+      episodeNumber: 1,
+    }),
+  systemPrompt: ({ project }) => rpgDirectorPrompt({ project }),
+  analyzePrompt: (ctx) => rpgAnalyzePrompt(ctx),
+  localChatReply: (message) => rpgLocalChatReply(message),
+};
+
+/* ------------------------------------------------------------------ *
+ * Helpers
+ * ------------------------------------------------------------------ */
+
+const LETTERS: RpgChoiceLetter[] = ["A", "B", "C"];
+
+function isLetter(value: unknown): value is RpgChoiceLetter {
+  return typeof value === "string" && LETTERS.includes(value as RpgChoiceLetter);
+}
+
+function asGameState(value: any): RpgGameState | null {
+  if (!value || typeof value !== "object") return null;
+  if (!Array.isArray(value.hudStats)) return null;
+  return value as RpgGameState;
+}
+
+/**
+ * Construye el episodio. Usa Gemini si hay clave; si no, el motor local.
+ * Nunca devuelve `plan`: ese campo dispararía applyPlan() en el cliente y
+ * tocaría `projects.shots`, que este modo no usa.
+ */
+async function buildEpisode(body: any): Promise<{
+  source: "gemini" | "local";
+  reply: string;
+  episodePlan: RpgEpisodePlan;
+  warning?: string;
+}> {
+  const project: Project | null = body?.project || null;
+  const previousCampaignState: RpgCampaignState | null =
+    asGameState(body?.previousCampaignState) || asGameState(project?.gameState);
+  const selectedChoice: RpgChoiceOption | null = body?.selectedChoice || null;
+  const episodeSeed: string | undefined = body?.episodeSeed || undefined;
+  const brief: string = body?.brief || project?.brief || "";
+
+  const localFallback = buildLocalEpisode({
+    brief: brief || episodeSeed,
+    universeGenre: body?.universeGenre || previousCampaignState?.universeGenre,
+    globalVisualStyle: body?.globalVisualStyle || previousCampaignState?.globalVisualStyle,
+    episodeNumber: previousCampaignState?.episodeNumber || 1,
+    previousCampaignState,
+    episodeSeed,
+    format: body?.format || project?.format,
+  });
+
+  const ai = getGenAI();
+  if (!ai) {
+    return {
+      source: "local",
+      reply: `Episodio ${localFallback.campaignState.episodeNumber} generado con el motor local: ${localFallback.scenes.length} escenas, ${localFallback.choices.length} decisiones y HUD de ${localFallback.campaignState.hudStats.length} estadísticas. Configura GEMINI_API_KEY para que el Director escriba a medida.`,
+      episodePlan: localFallback,
+      warning:
+        "Modo local activo: no hay GEMINI_API_KEY configurada. El episodio usa el motor Kitsune-RPG de plantillas.",
+    };
+  }
+
+  try {
+    const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
+    const history = messages.map((m: any) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: String(m.content || "") }],
+    }));
+
+    const parts: any[] = [];
+    const attachments: string[] = Array.isArray(body?.attachments) ? body.attachments : [];
+    for (const file of attachments.slice(0, 3)) {
+      if (typeof file === "string" && file.startsWith("data:")) {
+        const [meta, data] = file.split(",");
+        const mimeType = meta.replace("data:", "").replace(";base64", "") || "image/jpeg";
+        parts.push({ inlineData: { mimeType, data } });
+      }
+    }
+
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    const requestText =
+      brief ||
+      lastUser?.content ||
+      `Genera el episodio ${localFallback.campaignState.episodeNumber} de la campaña RPG.`;
+
+    const contents: any[] = history.length ? history : [{ role: "user", parts: [{ text: requestText }] }];
+    if (parts.length) contents.push({ role: "user", parts });
+
+    const response = await generateWithFallback(ai, {
+      contents,
+      config: {
+        systemInstruction: rpgDirectorPrompt({
+          project,
+          previousCampaignState,
+          selectedChoice,
+          episodeSeed,
+        }),
+        responseMimeType: "application/json",
+        responseSchema: rpgChatSchema,
+      },
+    });
+
+    const parsed = parseJson<{ reply: string; action: string; episodePlan?: any }>(response.text, {
+      reply: "No pude estructurar el episodio. ¿Reformulas la petición?",
+      action: "chat",
+    });
+
+    const episodePlan = normalizeEpisodePlan(parsed.episodePlan, localFallback);
+
+    return {
+      source: "gemini",
+      reply:
+        parsed.reply ||
+        `Episodio ${episodePlan.campaignState.episodeNumber} listo: ${episodePlan.scenes.length} escenas y 3 decisiones.`,
+      episodePlan,
+    };
+  } catch (err: any) {
+    console.error("rpg episode error:", err?.message);
+    return {
+      source: "local",
+      reply: `La IA no respondió (${err?.message || "error desconocido"}). Episodio generado con el motor local.`,
+      episodePlan: localFallback,
+      warning: "El Director RPG con IA falló. Se usó el motor Kitsune-RPG de plantillas.",
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Handlers
+ * ------------------------------------------------------------------ */
+
+const rpgChatHandler = async (req: any, res: any) => {
+  const body = req.body || {};
+  const result = await buildEpisode(body);
+  res.json({
+    mode: result.source,
+    modeId: "rpg",
+    action: "episode",
+    reply: result.reply,
+    episodePlan: result.episodePlan,
+    gameState: { ...result.episodePlan.campaignState },
+    warning: result.warning,
+  });
+};
+
+/** Compat: /api/viral/analyze con mode="rpg" entrega el mismo episodio. */
+const rpgAnalyzeHandler = async (req: any, res: any) => {
+  const body = req.body || {};
+  const result = await buildEpisode({
+    ...body,
+    brief: body.brief || body.url || "",
+  });
+  res.json({
+    mode: result.source,
+    modeId: "rpg",
+    action: "episode",
+    platform: detectPlatform(String(body.url || "")),
+    reply: result.reply,
+    episodePlan: result.episodePlan,
+    gameState: { ...result.episodePlan.campaignState },
+    warning: result.warning,
+  });
+};
+
+/** Aplica la decisión: deltas de HUD, afinidad, banderas y episodio N+1. */
+const resolveChoiceHandler = async (req: any, res: any) => {
+  const body = req.body || {};
+  const gameState = asGameState(body.gameState);
+  if (!gameState) {
+    return res.status(400).json({ success: false, error: "Falta gameState válido (con hudStats)." });
+  }
+  if (!isLetter(body.letter)) {
+    return res.status(400).json({ success: false, error: "letter debe ser \"A\", \"B\" o \"C\"." });
+  }
+
+  const choice: RpgChoiceOption | null = body.choice || null;
+  if (choice && choice.letter !== body.letter) {
+    return res.status(400).json({ success: false, error: "La opción enviada no coincide con la letra." });
+  }
+
+  const { gameState: nextState, applied, nextEpisodeSeed } = applyChoiceToCampaign(
+    gameState,
+    choice,
+    body.letter
+  );
+
+  res.json({
+    success: true,
+    modeId: "rpg",
+    gameState: nextState,
+    applied,
+    nextEpisodeSeed,
+  });
+};
+
+/**
+ * Lanza el render completo del episodio en segundo plano.
+ * Responde de inmediato con el jobId: el cliente consulta /status/:jobId.
+ */
+const renderEpisodeHandler = async (req: any, res: any) => {
+  const body = req.body || {};
+  const projectId = String(body.projectId || "").trim();
+  if (!projectId) {
+    return res.status(400).json({ success: false, error: "Falta projectId." });
+  }
+
+  try {
+    const user = await resolveUser(req);
+    const episodePlan: RpgEpisodePlan | undefined = body.episodePlan || undefined;
+    const result = await startEpisodeRender({
+      projectId,
+      userId: user?.id ?? null,
+      episodePlan,
+    });
+    return res.status(202).json({
+      success: true,
+      modeId: "rpg",
+      jobId: result.jobId,
+      creditsCharged: result.creditsCharged,
+      balance: result.balance,
+      routes: { status: `/api/modes/rpg/status/${result.jobId}` },
+    });
+  } catch (err: any) {
+    const status = err?.status === 402 ? 402 : 400;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || "No se pudo iniciar el episodio.",
+      balance: err?.balance,
+      required: err?.required,
+    });
+  }
+};
+
+const renderStatusHandler = async (req: any, res: any) => {
+  const jobId = String(req.params?.jobId || "");
+  // Caché en memoria primero; si el servidor se reinició, se lee de `ai_jobs`.
+  const job = getEpisodeJob(jobId) || (await loadPersistedRender(jobId));
+  if (!job) {
+    return res.status(404).json({ success: false, error: "Job no encontrado o expirado." });
+  }
+  return res.json({
+    success: job.status !== "failed",
+    modeId: "rpg",
+    jobId: job.jobId,
+    projectId: job.projectId,
+    source: getEpisodeJob(jobId) ? "memory" : "ai_jobs",
+    status: job.status,
+    phase: job.phase,
+    progress: job.progress,
+    message: job.message,
+    masterVideoUrl: job.masterVideoUrl || null,
+    error: job.error || null,
+    phaseLog: job.phaseLog,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  });
+};
+
+export const rpgHandlers: ModeHandlers = {
+  chat: rpgChatHandler,
+  analyze: rpgAnalyzeHandler,
+};
+
+/* ------------------------------------------------------------------ *
+ * Router aislado: /api/modes/rpg/*
+ * ------------------------------------------------------------------ */
+
+export const rpgRouter = Router();
+
+rpgRouter.get("/", (_req, res) => {
+  res.json({
+    id: rpgModule.id,
+    label: rpgModule.label,
+    hint: rpgModule.hint,
+    beats: rpgModule.beats,
+    defaults: rpgModule.defaults,
+    defaultGenre: RPG_GENRE_DEFAULT.universeGenre,
+    initialCampaign: createCampaignState(),
+    routes: [
+      "POST /chat",
+      "POST /resolve-choice",
+      "POST /analyze",
+      "POST /render-episode",
+      "GET /status/:jobId",
+      "GET /node/status",
+      "POST /node/shutdown",
+    ],
+  });
+});
+
+rpgRouter.post("/chat", rpgChatHandler);
+rpgRouter.post("/resolve-choice", resolveChoiceHandler);
+rpgRouter.post("/analyze", rpgAnalyzeHandler);
+rpgRouter.post("/render-episode", renderEpisodeHandler);
+rpgRouter.get("/status/:jobId", renderStatusHandler);
+
+/** Estado del nodo SadTalker: lo usa el watchdog del frontend. */
+rpgRouter.get("/node/status", async (_req, res) => {
+  try {
+    const status = await sadtalkerStatus();
+    res.json({ ...status, success: true, modeId: "rpg", service: "sadtalker" });
+  } catch (err: any) {
+    res.json({ success: false, online: false, error: err?.message || "No se pudo consultar el nodo." });
+  }
+});
+
+/** Apagado desde el watchdog cuando el usuario no responde la cuenta regresiva. */
+rpgRouter.post("/node/shutdown", async (req, res) => {
+  const reason = String(req.body?.reason || "FRONTEND_SHUTDOWN");
+  try {
+    const result = await shutdownSadtalkerNode(reason);
+    res.json({ ...result, success: true, modeId: "rpg", service: "sadtalker" });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "No se pudo apagar el nodo." });
+  }
+});

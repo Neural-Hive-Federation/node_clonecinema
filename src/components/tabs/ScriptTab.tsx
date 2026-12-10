@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { Project, ProjectUpdater } from "../../types";
 import { Field, Section, Spinner } from "../ui";
-import { MODE_LABEL } from "../../lib/project";
+import { MODES } from "../../modes/registry";
 
 const KIND_LABEL: Record<string, string> = {
   character: "Personaje",
@@ -271,9 +271,9 @@ export function ScriptTab({
                 value={project.mode}
                 onChange={(e) => patch({ mode: e.target.value as Project["mode"] })}
               >
-                {(["clone", "ad", "saga"] as const).map((m) => (
-                  <option key={m} value={m}>
-                    {MODE_LABEL[m]}
+                {MODES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
                   </option>
                 ))}
               </select>

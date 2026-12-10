@@ -1,4 +1,5 @@
 import type { PlanPayload, Project } from "../types";
+import { MODE_LABEL as MODE_LABELS, getMode } from "../modes/registry";
 
 export const uid = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -13,7 +14,7 @@ export function createEmptyProject(mode: Project["mode"] = "clone"): Project {
     name: "Proyecto sin título",
     mode,
     format: "9:16",
-    duration: mode === "saga" ? 60 : mode === "ad" ? 30 : 15,
+    duration: getMode(mode).defaults.duration,
     style: "Cinematográfico, contraste alto, grano fino",
     language: "es",
     title: "",
@@ -104,10 +105,6 @@ export function formatTime(seconds: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-export const MODE_LABEL: Record<Project["mode"], string> = {
-  clone: "Clon viral",
-  ad: "Anuncio",
-  saga: "Saga",
-};
+export const MODE_LABEL = MODE_LABELS as Record<Project["mode"], string>;
 
 export const VOICES = ["Zephyr", "Kore", "Puck", "Charon", "Fenrir"] as const;

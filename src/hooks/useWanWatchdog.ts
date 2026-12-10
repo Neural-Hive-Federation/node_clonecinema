@@ -37,17 +37,27 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
       if (idleTime >= idleTimeoutMs && !showModal && now >= nextCheckAtRef.current) {
         try {
           const res = await fetch("/api/wan/status");
+          let online = false;
           if (res.ok) {
             const data = await res.json();
-            if (data.online) {
-              setIsWanOnline(true);
-              setShowModal(true);
-            } else {
-              setIsWanOnline(false);
-              // Si la GPU ya está apagada, espaciar las revisiones a 5 min para ahorrar invocaciones
-              nextCheckAtRef.current = now + 5 * 60 * 1000;
+            online = Boolean(data.online);
+          }
+
+          // Un solo watchdog para las dos GPUs: Wan 2.2 y el nodo SadTalker.
+          if (!online) {
+            const nodeRes = await fetch("/api/modes/rpg/node/status").catch(() => null);
+            if (nodeRes?.ok) {
+              const node = await nodeRes.json();
+              online = Boolean(node.online);
             }
+          }
+
+          if (online) {
+            setIsWanOnline(true);
+            setShowModal(true);
           } else {
+            setIsWanOnline(false);
+            // Si ninguna GPU está encendida, espaciar las revisiones a 5 min.
             nextCheckAtRef.current = now + 5 * 60 * 1000;
           }
         } catch {
@@ -64,6 +74,10 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
     try {
       await fetch("/api/wan/keepalive", { method: "POST" });
     } catch {}
+    try {
+      // El healthcheck del nodo renueva su watchdog de Kaggle.
+      await fetch("/api/modes/rpg/node/status");
+    } catch {}
     lastActivityRef.current = Date.now();
     setShowModal(false);
   };
@@ -71,6 +85,13 @@ export function useWanWatchdog(idleTimeoutMinutes = 10) {
   const handleShutdown = async () => {
     try {
       await fetch("/api/wan/shutdown", { method: "POST" });
+    } catch {}
+    try {
+      await fetch("/api/modes/rpg/node/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "IDLE_TIMEOUT_FRONTEND" }),
+      });
     } catch {}
     lastActivityRef.current = Date.now();
     setShowModal(false);

@@ -45,6 +45,8 @@ function toDbRow(p: any) {
       masterVideoUrl: p.masterVideoUrl || p.publish?.masterVideoUrl || (p.id === "prj-7tegh8l" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4" : p.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : undefined),
     },
     chat: p.chat || [],
+    // Solo se envía cuando existe: los proyectos lineales guardan null por defecto.
+    ...(p.gameState ? { game_state: p.gameState } : {}),
     updated_at: new Date().toISOString(),
   };
 }
@@ -73,6 +75,7 @@ function fromDbRow(r: any) {
     publish: r.publish,
     masterVideoUrl: r.publish?.masterVideoUrl || (r.id === "prj-7tegh8l" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4" : r.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : null),
     chat: r.chat || [],
+    gameState: r.game_state || undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

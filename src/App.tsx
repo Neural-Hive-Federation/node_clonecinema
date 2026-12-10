@@ -346,6 +346,7 @@ export default function App() {
               onTab={setTab}
               patch={patchProject}
               onBackToChat={() => setView("chat")}
+              onOpenChat={() => setView("chat")}
             />
           )}
         </div>

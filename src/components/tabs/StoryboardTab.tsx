@@ -6,7 +6,9 @@ import { uploadImageFile } from "../../lib/imageUpload";
 import { useSession } from "../../context/SessionContext";
 import { uid } from "../../lib/project";
 import { Field, FORMAT_CLASS, Section, Spinner, EmptyState, ImageLightbox } from "../ui";
-import { synthesizeShotPrompt, getAdStage1Status, isNonPersonMacroShot } from "../../lib/coherence";
+import { synthesizeShotPrompt, isNonPersonMacroShot } from "../../lib/coherence";
+import { getAdStage1Status } from "../../modes/ad/stage1";
+import { getMode } from "../../modes/registry";
 
 export function StoryboardTab({
   project,
@@ -88,7 +90,7 @@ export function StoryboardTab({
     }
 
     const shotText = `${targetShot.title} ${targetShot.camera} ${targetShot.action} ${targetShot.imagePrompt}`.toLowerCase();
-    const isMacroNoPerson = isNonPersonMacroShot(shotText);
+    const isMacroNoPerson = isNonPersonMacroShot(shotText, project.mode);
     const mentionsHumanSubject =
       /\b(designer|diseñador|operari|supervisor|woman|man|person|modelo|protagonista|character|actor|actriz|smiling|over-the-shoulder|holding)\b/i.test(
         shotText
@@ -729,7 +731,7 @@ export function StoryboardTab({
                     <div className="flex items-center justify-between gap-2">
                       <div className="truncate text-[12.5px] font-semibold text-zinc-200">{shot.title}</div>
                     </div>
-                    {project.mode === "ad" && (() => {
+                    {getMode(project.mode).capabilities.stage1Gate && (() => {
                       const stage1 = getAdStage1Status(shot, project);
                       if (stage1.badge === "needs_stage1") {
                         return (

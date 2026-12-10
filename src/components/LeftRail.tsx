@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { Project } from "../types";
 import { MODE_LABEL } from "../lib/project";
+import { getMode } from "../modes/registry";
 import { useSession } from "../context/SessionContext";
 
 export function LeftRail({
@@ -78,7 +79,11 @@ export function LeftRail({
                       : "bg-zinc-800 text-zinc-400"
                   }`}
                 >
-                  {p.mode === "clone" ? <Youtube size={12} /> : p.mode === "saga" ? "S" : "AD"}
+                  {getMode(p.mode).layout.showRadar ? (
+                    <Youtube size={12} />
+                  ) : (
+                    getMode(p.mode).label.slice(0, 2).toUpperCase()
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12.5px] font-medium text-zinc-200">

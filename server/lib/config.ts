@@ -90,6 +90,17 @@ export const config = {
     video: number(process.env.CREDIT_COST_VIDEO, 5),
   },
 
+  /**
+   * Hook de lip-sync del modo RPG. Se activa al definir SADTALKER_KERNEL_REF
+   * con el kernel de Kaggle; hasta entonces el retrato hablado usa Wan I2V puro.
+   */
+  sadtalker: {
+    kernelRef: text(process.env.SADTALKER_KERNEL_REF),
+    get enabled() {
+      return Boolean(this.kernelRef);
+    },
+  },
+
   /** Sin Supabase, permitimos generar sin cobrar para no bloquear el estudio local. */
   allowAnonymousGeneration: process.env.ALLOW_ANONYMOUS_GENERATION !== "false",
 

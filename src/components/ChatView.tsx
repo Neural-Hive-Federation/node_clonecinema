@@ -24,32 +24,7 @@ import { applyPlan, uid } from "../lib/project";
 import { uploadImageFile } from "../lib/imageUpload";
 import { Spinner } from "./ui";
 import { TrendingViralPicker } from "./TrendingViralPicker";
-
-const MODES: { id: Mode; label: string; hint: string }[] = [
-  { id: "clone", label: "Clon viral", hint: "Clona la estructura de un video que funciona" },
-  { id: "ad", label: "Anuncio", hint: "Video publicitario desde una idea o un producto" },
-  { id: "saga", label: "Saga", hint: "Historia por capítulos con continuidad" },
-];
-
-const SUGGESTIONS: Record<Mode, string[]> = {
-  clone: [
-    "Quiero que me busques un video viral generado por IA",
-    "Búscame videos virales sobre coches de lujo",
-    "Clona este viral para mi producto",
-    "Cambia solo el personaje y deja el resto igual",
-    "Dame 3 ganchos para los primeros 2 segundos",
-  ],
-  ad: [
-    "Anuncio de 20s para mi café de especialidad",
-    "Convierte la foto de mi producto en un spot",
-    "Necesito un antes/después que no parezca publicidad",
-  ],
-  saga: [
-    "Escribe el capítulo 14 de mi saga",
-    "Necesito un cliffhanger que obligue a ver el siguiente",
-    "Define la regla del mundo antes del giro",
-  ],
-};
+import { MODES, getMode } from "../modes/registry";
 
 const URL_RE = /(https?:\/\/[^\s]+)/i;
 
@@ -68,6 +43,7 @@ export function ChatView({
   onOpenStudio: () => void;
   onStartAutoPilot?: (url: string, brief: string, winner?: TrendingWinner) => void;
 }) {
+  const activeMode = getMode(mode);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<null | string>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -261,7 +237,14 @@ export function ChatView({
             },
           ],
         };
-        if (res.plan) {
+        // Modo RPG: el episodio vive en game_state. Nunca toca shots ni applyPlan().
+        if (res.episodePlan || res.gameState) {
+          const gameState = {
+            ...(res.gameState || res.episodePlan!.campaignState),
+            ...(res.episodePlan ? { lastEpisode: res.episodePlan } : {}),
+          };
+          next = { ...next, gameState };
+        } else if (res.plan) {
           next = applyPlan(next, res.plan);
           if (sentAttachments && sentAttachments.length > 0) {
             const imageAttachments = sentAttachments.filter((a) => a.startsWith("data:image/"));
@@ -439,8 +422,8 @@ export function ChatView({
       </header>
 
       <div className="grid-bg flex-1 overflow-y-auto">
-        <div className={`mx-auto w-full px-3 sm:px-6 py-4 sm:py-8 ${mode === "clone" ? "max-w-6xl" : "max-w-3xl"}`}>
-          {mode === "clone" ? (
+        <div className={`mx-auto w-full px-3 sm:px-6 py-4 sm:py-8 ${activeMode.layout.wide ? "max-w-6xl" : "max-w-3xl"}`}>
+          {activeMode.layout.showRadar ? (
             <div className="mb-6 sm:mb-8">
               {project.chat.length > 0 && (
                 <div className="mb-4 sm:mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-lg backdrop-blur">
@@ -479,18 +462,14 @@ export function ChatView({
               <div className="flex items-center gap-2 text-signal">
                 <Sparkles size={15} />
                 <span className="text-[11px] font-semibold uppercase tracking-[0.16em]">
-                  Nuevo proyecto · {MODES.find((m) => m.id === mode)?.label}
+                  Nuevo proyecto · {activeMode.label}
                 </span>
               </div>
               <h1 className="mt-3 font-display text-2xl leading-snug text-white">
-                {mode === "ad"
-                  ? "Cuéntame el producto. Yo dirijo el anuncio."
-                  : "Empecemos la saga por el capítulo que quieras."}
+                {activeMode.headline}
               </h1>
               <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-zinc-400">
-                {mode === "ad"
-                  ? "De la idea al plan completo: gancho, storyboard, reparto, narración, música y kit de publicación."
-                  : "Mantengo continuidad de personajes, mundo y reglas entre capítulos, con storyboard y cliffhanger."}
+                {activeMode.blurb}
               </p>
             </div>
           ) : null}
@@ -547,7 +526,7 @@ export function ChatView({
         <div className="mx-auto w-full max-w-3xl">
           {project.chat.length <= 1 && (
             <div className="mb-3 flex flex-wrap gap-2">
-              {SUGGESTIONS[mode].map((s) => (
+              {activeMode.suggestions.map((s) => (
                 <button
                   key={s}
                   onClick={() => setInput(s)}
@@ -618,11 +597,7 @@ export function ChatView({
                 }
               }}
               rows={2}
-              placeholder={
-                mode === "clone"
-                  ? "Pega un enlace de TikTok, Reels o Shorts, o describe el video…"
-                  : "Describe la idea, el producto o el capítulo…"
-              }
+              placeholder={activeMode.placeholder}
               className="max-h-40 w-full resize-none bg-transparent px-2.5 py-1.5 text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600"
             />
             <div className="flex items-center justify-between px-1 pt-1">
