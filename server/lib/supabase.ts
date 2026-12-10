@@ -1,7 +1,8 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Request } from "express";
 import WebSocket from "ws";
 import { config } from "./config";
+import { createServiceClient } from "./supabaseClient";
 
 export interface AuthUser {
   id: string;
@@ -16,8 +17,8 @@ let adminClient: SupabaseClient | null = null;
 export function supabaseAdmin(): SupabaseClient | null {
   if (!config.supabase.enabled) return null;
   if (!adminClient) {
-    adminClient = createClient(config.supabase.url!, config.supabase.serviceRoleKey!, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    // Acepta JWT antiguos y llaves nuevas `sb_secret_...` (solo header apikey).
+    adminClient = createServiceClient(config.supabase.url!, config.supabase.serviceRoleKey!, {
       realtime: { transport: WebSocket as any },
     });
   }

@@ -11,7 +11,6 @@
     { "source": "/api/wan/shutdown", "destination": "/api/wan/register?action=shutdown" },
     { "source": "/api/viral/mine-frames", "destination": "/api/viral/analyze?action=mine-frames" },
     { "source": "/api/viral/trending/status", "destination": "/api/viral/trending" },
-    { "source": "/api/ai/chat", "destination": "/api/viral/analyze?action=chat" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

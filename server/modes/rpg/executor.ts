@@ -11,7 +11,7 @@
  * toca `projects.shots`: todo el estado vive en `projects.game_state`.
  */
 
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { randomUUID } from "crypto";
 import fs from "fs/promises";
 import os from "os";
@@ -233,6 +233,66 @@ function runPython(args: string[], timeoutMs = 15 * 60 * 1000): Promise<string> 
       reject(new Error(`Python terminó con código ${code}: ${(stderr || stdout).slice(-600)}`));
     });
   });
+}
+
+/* ------------------------------------------------------------------ *
+ * Entorno de ensamblaje (Python + FFmpeg)
+ * ------------------------------------------------------------------ */
+
+export const ASSEMBLY_REQUIRED_MESSAGE =
+  "El ensamblaje final FFmpeg requiere ejecutar el servidor backend local con Python/FFmpeg activo.";
+
+export interface RenderEnvironment {
+  ok: boolean;
+  python: string;
+  /** Piezas que faltan: "python", "numpy", "ffmpeg". */
+  missing: string[];
+  message?: string;
+}
+
+let cachedEnvironment: RenderEnvironment | null = null;
+
+function probe(command: string, args: string[], timeoutMs = 20000): boolean {
+  try {
+    const result = spawnSync(command, args, { stdio: "ignore", timeout: timeoutMs, windowsHide: true });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * El compositor y el audio son scripts Python que llaman a FFmpeg. En Vercel
+ * no existe ninguno de los dos: el render debe esperar al backend local.
+ */
+export function checkRenderEnvironment(): RenderEnvironment {
+  if (cachedEnvironment) return cachedEnvironment;
+
+  const python = pythonExe();
+  const missing: string[] = [];
+
+  if (process.env.VERCEL) {
+    cachedEnvironment = {
+      ok: false,
+      python,
+      missing: ["python", "ffmpeg"],
+      message: `${ASSEMBLY_REQUIRED_MESSAGE} Vercel no incluye Python ni FFmpeg.`,
+    };
+    return cachedEnvironment;
+  }
+
+  if (!probe(python, ["--version"])) {
+    missing.push("python");
+  } else {
+    if (!probe(python, ["-c", "import numpy"])) missing.push("numpy");
+    if (!probe(python, ["-c", "import imageio_ffmpeg; imageio_ffmpeg.get_ffmpeg_exe()"])) missing.push("ffmpeg");
+  }
+
+  cachedEnvironment = missing.length
+    ? { ok: false, python, missing, message: `${ASSEMBLY_REQUIRED_MESSAGE} Falta: ${missing.join(", ")}.` }
+    : { ok: true, python, missing: [] };
+
+  return cachedEnvironment;
 }
 
 async function waitForKernel(kernelRef: string, timeoutMs = 30 * 60 * 1000): Promise<void> {
@@ -631,6 +691,12 @@ async function executeEpisode({ job, plan, gameState }: ExecuteInput): Promise<v
       await saveJob(dbJob);
     }
 
+    // Sin Python/FFmpeg el episodio no puede ensamblarse: falla claro y con reembolso.
+    const environment = checkRenderEnvironment();
+    if (!environment.ok) {
+      throw new Error(environment.message || ASSEMBLY_REQUIRED_MESSAGE);
+    }
+
     setPhase(job, "assets", 5, "Generando retratos, escenarios y props.");
     const { manifest, urls } = await generateAssets(job, plan);
     gameState.assetUrls = urls;
@@ -741,6 +807,15 @@ export async function startEpisodeRender(input: {
 }): Promise<{ jobId: string; creditsCharged: number; balance: number | null }> {
   const projectId = String(input.projectId || "").trim();
   if (!projectId) throw new Error("Falta projectId.");
+
+  // Se rechaza antes de cobrar: sin Python/FFmpeg no hay episodio y no se debita nada.
+  const environment = checkRenderEnvironment();
+  if (!environment.ok) {
+    throw Object.assign(new Error(environment.message || ASSEMBLY_REQUIRED_MESSAGE), {
+      status: 503,
+      environment: environment.missing,
+    });
+  }
 
   const gameState = await loadProjectGameState(projectId);
   const plan = input.episodePlan || gameState?.lastEpisode;

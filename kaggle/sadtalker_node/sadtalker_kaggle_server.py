@@ -120,11 +120,24 @@ def read_secret(name: str) -> str | None:
 
 def supabase_credentials() -> tuple[str, str] | None:
     url = read_secret("SUPABASE_URL")
-    key = read_secret("SUPABASE_SERVICE_ROLE_KEY")
+    # Nombre antiguo y nombre nuevo de la llave de servicio.
+    key = read_secret("SUPABASE_SERVICE_ROLE_KEY") or read_secret("SUPABASE_SECRET_KEY")
     if not url or not key:
-        log("Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en Kaggle Secrets.")
+        log("Faltan SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY (o SUPABASE_SECRET_KEY) en Kaggle Secrets.")
         return None
     return url.rstrip("/"), key
+
+
+def supabase_headers(key: str) -> dict[str, str]:
+    """JWT antiguos usan Bearer; las llaves `sb_secret_...` solo usan apikey."""
+    headers = {
+        "apikey": key,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal",
+    }
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def supabase_rest(table: str, method: str, payload: Any, query: str = "") -> bool:
@@ -138,12 +151,8 @@ def supabase_rest(table: str, method: str, payload: Any, query: str = "") -> boo
         endpoint,
         data=body if method != "GET" else None,
         method=method,
-        headers={
-            "apikey": key,
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "Prefer": "resolution=merge-duplicates,return=minimal",
-        },
+        # Las llaves nuevas `sb_secret_...` no son JWT: van solo en `apikey`.
+        headers=supabase_headers(key),
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as res:
@@ -191,6 +200,10 @@ def register_node(status: str, public_url: str | None = None) -> None:
 def install_dependencies() -> None:
     log("Instalando dependencias del sistema y de Python...")
     run(["apt-get", "-y", "-qq", "install", "ffmpeg", "libgl1", "libglib2.0-0"], check=False)
+
+    # basicsr y gfpgan no se instalan desde PyPI: en Python 3.13 fallan al
+    # compilar el wheel ("Failed to build 'basicsr'"). El parche de
+    # face_enhancer.py usa un passthrough limpio, así que no hacen falta.
     run(
         [
             sys.executable,
@@ -199,19 +212,39 @@ def install_dependencies() -> None:
             "install",
             "-q",
             "--no-input",
-            "fastapi==0.111.0",
-            "uvicorn==0.30.1",
-            "python-multipart",
-            "numpy<2.0",
+            "numpy<2.0.0",
+            "kornia",
             "imageio-ffmpeg",
-            "basicsr==1.4.2",
-            "face_alignment==1.3.5",
-            "gfpgan==1.3.8",
-            "safetensors",
             "yacs",
-            "kaggle",
+            "librosa",
+            "resampy",
+            "pydub",
+            "scipy",
+            "scikit-image",
+            "tqdm",
+            "safetensors",
+            "einops",
+            "fastapi",
+            "uvicorn",
+            "python-multipart",
+            "requests",
         ],
     )
+
+    # facexlib sin dependencias: usa numpy y torch, que la imagen ya trae.
+    run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "--no-input",
+            "--no-deps",
+            "facexlib",
+        ],
+    )
+    log("Dependencias instaladas (sin basicsr ni gfpgan).")
 
 
 def fetch_repo() -> None:

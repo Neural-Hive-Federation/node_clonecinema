@@ -1,22 +1,16 @@
-import { createClient } from "@supabase/supabase-js";
+import { serviceClientFromEnv } from "../../server/lib/supabaseClient";
 
 function getSupabaseAdmin() {
   if (typeof (globalThis as any).WebSocket === "undefined") {
     (globalThis as any).WebSocket = class {};
   }
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    "";
+  // Compatible con llaves JWT antiguas y con el formato nuevo `sb_secret_...`.
+  return serviceClientFromEnv();
+}
 
-  if (!url || !key) return null;
-
-  return createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+/** El estado de juego del modo rpg se guarda tal cual en `projects.game_state`. */
+function isGameState(value: any): boolean {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 function toDbRow(p: any) {
@@ -46,7 +40,7 @@ function toDbRow(p: any) {
     },
     chat: p.chat || [],
     // Solo se envía cuando existe: los proyectos lineales guardan null por defecto.
-    ...(p.gameState ? { game_state: p.gameState } : {}),
+    ...(isGameState(p.gameState) ? { game_state: p.gameState } : {}),
     updated_at: new Date().toISOString(),
   };
 }
@@ -75,7 +69,7 @@ function fromDbRow(r: any) {
     publish: r.publish,
     masterVideoUrl: r.publish?.masterVideoUrl || (r.id === "prj-7tegh8l" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_patatas_fritas_master_77s_final.mp4" : r.id === "prj-radar-social" ? "https://micjwzatshemmovaneix.supabase.co/storage/v1/object/public/videos/clonecinema_radar_social_master_final.mp4" : null),
     chat: r.chat || [],
-    gameState: r.game_state || undefined,
+    gameState: isGameState(r.game_state) ? r.game_state : undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -157,9 +151,15 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      const { error } = await supabase
-        .from("projects")
-        .upsert(row, { onConflict: "id" });
+      let { error } = await supabase.from("projects").upsert(row, { onConflict: "id" });
+
+      // Si la columna `game_state` todavía no existe (migración 0005 pendiente),
+      // se guarda el resto del proyecto en vez de perder la sincronización.
+      if (error && /game_state/i.test(error.message) && "game_state" in row) {
+        const { game_state: _ignored, ...withoutGameState } = row as any;
+        const retry = await supabase.from("projects").upsert(withoutGameState, { onConflict: "id" });
+        error = retry.error;
+      }
 
       if (error) {
         return res.status(500).json({ success: false, error: error.message });

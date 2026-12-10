@@ -267,12 +267,15 @@ const renderEpisodeHandler = async (req: any, res: any) => {
       routes: { status: `/api/modes/rpg/status/${result.jobId}` },
     });
   } catch (err: any) {
-    const status = err?.status === 402 ? 402 : 400;
+    const status = err?.status === 402 ? 402 : err?.status === 503 ? 503 : 400;
     return res.status(status).json({
       success: false,
       error: err?.message || "No se pudo iniciar el episodio.",
       balance: err?.balance,
       required: err?.required,
+      // 503: el entorno no puede ensamblar (Vercel sin Python/FFmpeg).
+      assemblyRequired: err?.status === 503,
+      missing: err?.environment,
     });
   }
 };
