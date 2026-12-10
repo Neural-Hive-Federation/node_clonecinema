@@ -10,6 +10,7 @@ import type {
 import { generateWithFallback, getGenAI, parseJson } from "../../lib/gemini";
 import { detectPlatform } from "../../lib/linkMeta";
 import { resolveUser } from "../../lib/supabase";
+import { pollCloudRender } from "./cloudRender";
 import { getEpisodeJob, loadPersistedRender, startEpisodeRender } from "./executor";
 import { sadtalkerStatus, shutdownSadtalkerNode } from "./sadtalkerClient";
 import type { ModeHandlers, ModeModule } from "../types";
@@ -262,12 +263,14 @@ const renderEpisodeHandler = async (req: any, res: any) => {
       success: true,
       modeId: "rpg",
       jobId: result.jobId,
+      renderMode: result.mode,
       creditsCharged: result.creditsCharged,
       balance: result.balance,
       routes: { status: `/api/modes/rpg/status/${result.jobId}` },
     });
   } catch (err: any) {
-    const status = err?.status === 402 ? 402 : err?.status === 503 ? 503 : 400;
+    const status =
+      err?.status === 402 ? 402 : err?.status === 503 ? 503 : err?.status === 502 ? 502 : 400;
     return res.status(status).json({
       success: false,
       error: err?.message || "No se pudo iniciar el episodio.",
@@ -282,17 +285,45 @@ const renderEpisodeHandler = async (req: any, res: any) => {
 
 const renderStatusHandler = async (req: any, res: any) => {
   const jobId = String(req.params?.jobId || "");
-  // Caché en memoria primero; si el servidor se reinició, se lee de `ai_jobs`.
-  const job = getEpisodeJob(jobId) || (await loadPersistedRender(jobId));
-  if (!job) {
+  // La base es la fuente de verdad; la caché en memoria cubre el local sin DB.
+  const persisted = await loadPersistedRender(jobId);
+  const local = getEpisodeJob(jobId);
+
+  if (!persisted && !local) {
     return res.status(404).json({ success: false, error: "Job no encontrado o expirado." });
   }
+
+  // Episodios compilados en Kaggle: el kernel escribe fase/progreso en `ai_jobs`.
+  if (persisted?.provider === "rpg_kaggle" && persisted.kernelRef) {
+    const state = await pollCloudRender(jobId, persisted.kernelRef);
+    return res.json({
+      success: state.status !== "failed",
+      modeId: "rpg",
+      jobId,
+      projectId: persisted.projectId,
+      source: "kaggle",
+      renderMode: "kaggle",
+      status: state.status,
+      phase: state.phase,
+      progress: state.progress,
+      message: state.message,
+      masterVideoUrl: state.masterVideoUrl,
+      error: state.error,
+      phaseLog: [],
+      createdAt: persisted.createdAt,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  // En modo local la memoria manda; la fila solo cubre reinicios.
+  const job = local || persisted!;
   return res.json({
     success: job.status !== "failed",
     modeId: "rpg",
     jobId: job.jobId,
     projectId: job.projectId,
-    source: getEpisodeJob(jobId) ? "memory" : "ai_jobs",
+    source: local ? "memory" : "ai_jobs",
+    renderMode: "local",
     status: job.status,
     phase: job.phase,
     progress: job.progress,

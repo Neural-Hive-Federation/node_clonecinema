@@ -14,8 +14,8 @@ Nace de unificar los dos proyectos que ya tenías:
 
 ## Cómo funciona
 
-1. **Chat director** (`Clon viral` / `Anuncio` / `Saga`). Conversa y, cuando corresponde, devuelve un
-   plan estructurado que se aplica al proyecto sin perder los renders ya hechos.
+1. **Chat director** (`Clon viral` / `Anuncio` / `Saga` / `RPG`). Conversa y, cuando corresponde,
+   devuelve un plan estructurado que se aplica al proyecto sin perder los renders ya hechos.
 2. **Enlace viral → estructura.** Se leen los metadatos públicos del video (oEmbed de YouTube y
    TikTok) y, si adjuntas una portada o fotograma, se analiza también esa imagen. Con eso se
    reconstruye el gancho, el patrón, los beats con marcas de tiempo y los trucos de retención.
@@ -23,6 +23,49 @@ Nace de unificar los dos proyectos que ya tenías:
    texto) queda marcado como `conservar` o `reemplazar`. Ese es el corazón del clon.
 4. **Estudio.** Guion por planos, storyboard con keyframes generados, reparto editable, narración
    con voz, música y SFX, render por plano y kit de publicación por plataforma.
+
+## Modos de producción aislados
+
+Cada modo tiene su propio prompt, esquema, router y contrato. El registro vive en
+`server/modes/registry.ts` y `src/modes/index.ts`; `server.ts` solo monta los routers.
+
+| Modo | Router | Estado que guarda |
+| --- | --- | --- |
+| `clone` | `/api/modes/clone` | `shots` + `viralDNA` |
+| `ad` | `/api/modes/ad` | `shots` + producto |
+| `saga` | `/api/modes/saga` | `shots` + continuidad |
+| `rpg` | `/api/modes/rpg` | `projects.game_state` (episodio, HUD, decisiones, activos) |
+
+El modo `rpg` nunca usa `Shot` ni `applyPlan()`. Su chat devuelve `episodePlan` + `gameState`, no `plan`.
+
+Rutas del modo `rpg`: `POST /api/modes/rpg/chat`, `POST /api/modes/rpg/resolve-choice`,
+`POST /api/modes/rpg/render-episode`, `GET /api/modes/rpg/status/:jobId`,
+`GET /api/modes/rpg/node/status` y `POST /api/modes/rpg/node/shutdown`.
+
+Las rutas antiguas `/api/ai/chat` y `/api/viral/analyze` delegan en el modo pedido con
+`modeDelegate()`, así que el cliente no cambia.
+
+### Render de un episodio RPG
+
+1. El ejecutor (`server/modes/rpg/executor.ts`) genera retratos, sets y props.
+2. Sintetiza voz con Gemini y música/SFX originales con `tools/rpg_ai_audio.py`.
+3. Renderiza los clips con Wan o con SadTalker para los retratos hablados.
+4. `tools/rpg_compositor.py` monta HUD, subtítulos y el clímax A/B/C, y sube el MP4 maestro.
+
+El progreso se publica en `ai_jobs` (`phase`, `progress`, `metadata`); si las columnas no existen,
+se guarda con el prefijo `RPG_PROGRESS:` en `prompt`.
+
+### Nodo SadTalker (Kaggle)
+
+`kaggle/sadtalker_node/` trae el nodo que anima los retratos hablados. Se registra en
+`system_nodes` (`node_type = 'sadtalker'`) y se apaga solo a los 15 minutos sin uso. Guía completa en
+[kaggle/sadtalker_node/README_DEPLOY.md](kaggle/sadtalker_node/README_DEPLOY.md).
+
+```bash
+kaggle kernels push -p kaggle/sadtalker_node
+```
+
+Si el nodo está apagado o falla, el ejecutor sigue con un clip Wan y no rompe el episodio.
 
 ## Puesta en marcha
 
@@ -101,7 +144,12 @@ generar imágenes, voz o video reales. La interfaz lo indica en la barra lateral
 | Ruta | Para qué |
 | --- | --- |
 | `GET /api/health` | Estado y si hay clave configurada. |
-| `POST /api/ai/chat` | Respuesta del director + plan opcional (JSON estructurado). |
+| `POST /api/ai/chat` | Respuesta del director + plan opcional (JSON estructurado). Delega en el modo pedido. |
+| `POST /api/modes/<modo>/chat` | Chat del modo aislado (`clone`, `ad`, `saga`, `rpg`). |
+| `POST /api/modes/rpg/resolve-choice` | Aplica una decisión A/B/C y prepara el episodio siguiente. |
+| `POST /api/modes/rpg/render-episode` | Lanza el render del episodio (202 + `jobId`). |
+| `GET /api/modes/rpg/status/:jobId` | Progreso del render (memoria o `ai_jobs`). |
+| `GET /api/modes/rpg/node/status` | Estado del nodo SadTalker en Kaggle. |
 | `POST /api/viral/analyze` | Metadatos del enlace + ADN viral + plan de clon. |
 | `POST /api/ai/image` | Keyframe de un plano (Gemini image). |
 | `POST /api/ai/speech` | Narración TTS, devuelta como WAV reproducible. |
@@ -117,6 +165,27 @@ generar imágenes, voz o video reales. La interfaz lo indica en la barra lateral
 | `POST /api/wompi/checkout` | URL de pago firmada. |
 | `GET /api/wompi/status?reference=` | Confirma la compra a la vuelta del checkout. |
 | `POST /api/v1/webhooks/wompi` | Acredita créditos con checksum validado. |
+
+## Despliegue en Vercel
+
+Vercel no ejecuta `server.ts`; cada ruta es una función. El puente está en `api/_modeBridge.ts`:
+
+- `api/modes/[...path].ts` atiende todo `/api/modes/<modo>/*` con el mismo Express del servidor local.
+- `api/ai/chat.ts` usa `modeDelegate()`, igual que en local.
+- El puente no usa `express.json()`: Vercel ya leyó el cuerpo y volver a leerlo colgaría la función.
+
+Llaves de Supabase: se aceptan JWT antiguos y el formato nuevo `sb_secret_...`. Con las nuevas, el
+código manda la llave solo en el header `apikey` y no en `Authorization: Bearer`.
+
+Render en serverless: si no hay `python` ni `ffmpeg` (o si `VERCEL` está definido),
+`POST /api/modes/rpg/render-episode` responde `503` con el mensaje
+*"El ensamblaje final FFmpeg requiere ejecutar el servidor backend local con Python/FFmpeg activo"*
+y no cobra créditos. El resto del chat y de las decisiones sí funciona en Vercel.
+
+## Evidencia de pruebas
+
+Prueba de los tres flujos desde el frontend (clon viral, anuncio y RPG con decisión A/B/C):
+[docs/media/demo_modos_clonecinema.mp4](docs/media/demo_modos_clonecinema.mp4).
 
 ## Límites reales (importante)
 

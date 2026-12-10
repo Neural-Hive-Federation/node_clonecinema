@@ -20,6 +20,23 @@ sin uso, para no gastar las 30 horas semanales de GPU.
 El script solo lee secretos con `kaggle_secrets.UserSecretsClient`. No hay
 llaves escritas en el código.
 
+## 1.1 Publicar el kernel con la CLI
+
+`kaggle/sadtalker_node/kernel-metadata.json` ya apunta al script, con GPU e
+Internet activos y el kernel privado:
+
+```bash
+kaggle kernels push -p kaggle/sadtalker_node
+kaggle kernels status <usuario>/clonecinema-sadtalker-node
+```
+
+La CLI toma las llaves de `.env` (`KAGGLE_USERNAME` y `KAGGLE_KEY`). Al ejecutarse
+sin argumentos, el kernel hace `setup` y luego `serve`.
+
+Los secretos de Supabase también aceptan el formato nuevo `sb_secret_...`
+(`SUPABASE_SECRET_KEY`). Con esa llave, el nodo manda solo el header `apikey` y no
+`Authorization: Bearer`.
+
 ## 2. Celdas
 
 **Celda 1 — copiar el archivo del nodo**
@@ -40,6 +57,13 @@ Instala dependencias, clona SadTalker, descarga pesos (`checkpoints/` y
 `gfpgan/weights/`), baja `cloudflared` a `/tmp/cloudflared` y aplica los parches
 de compatibilidad (`face_enhancer`, `croper` con fallback sin rostro,
 `preprocess` reshape y `numpy.float`).
+
+**Python 3.13:** `basicsr` y `gfpgan` no se instalan desde PyPI (fallan al compilar
+el wheel: *Failed to build 'basicsr'*). No son necesarios porque `face_enhancer.py`
+queda con un passthrough limpio. Se instalan solo las dependencias compatibles:
+`numpy<2.0.0`, `kornia`, `imageio-ffmpeg`, `yacs`, `librosa`, `resampy`, `pydub`,
+`scipy`, `scikit-image`, `tqdm`, `safetensors`, `einops`, `fastapi`, `uvicorn`,
+`python-multipart`, `requests` y `facexlib` con `--no-deps`.
 
 **Celda 3 — arrancar el nodo**
 

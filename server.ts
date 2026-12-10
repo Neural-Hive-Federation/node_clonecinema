@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { exec } from "child_process";
 import { createServer as createViteServer } from "vite";
+import projectsSyncHandler from "./api/projects/sync";
 import { config, publicConfig } from "./server/lib/config";
 import {
   generateGeminiImage,
@@ -54,6 +55,9 @@ app.post("/api/viral/analyze", modeDelegate("analyze"));
 
 // Medios generados en local (cuando no hay Supabase Storage).
 app.use("/media", express.static(config.mediaDir, { fallthrough: true, maxAge: "1h" }));
+
+// Sincronización de proyectos: la misma función que usa Vercel en api/projects/sync.ts.
+app.all("/api/projects/sync", (req: Request, res: Response) => projectsSyncHandler(req, res));
 
 /* ------------------------------------------------------------------ *
  * Scout: misión local de Fénix (infraestructura compartida)

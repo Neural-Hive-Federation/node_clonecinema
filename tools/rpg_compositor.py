@@ -66,22 +66,47 @@ def run(cmd: list[str], label: str = "") -> None:
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    """Carga una fuente en Windows y en Linux/Kaggle, con respaldo seguro."""
+    weight = "Bold" if bold else "Regular"
     candidates = []
     if os.name == "nt":
         base = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
         candidates += [base / ("arialbd.ttf" if bold else "arial.ttf"), base / "segoeuib.ttf", base / "segoeui.ttf"]
+    else:
+        # Rutas habituales en las imágenes de Kaggle (Ubuntu) y Debian.
+        candidates += [
+            Path(f"/usr/share/fonts/truetype/dejavu/DejaVuSans-{weight}.ttf"),
+            Path(f"/usr/share/fonts/truetype/liberation/LiberationSans-{weight}.ttf"),
+            Path(f"/usr/share/fonts/truetype/freefont/FreeSansBold.ttf") if bold else Path("/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
+            Path(f"/usr/share/fonts/opentype/noto/NotoSans-{weight}.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        ]
+        for root in ("/usr/share/fonts", "/kaggle/usr/share/fonts"):
+            try:
+                candidates += sorted(Path(root).rglob("*Sans*Bold.ttf" if bold else "*Sans*.ttf"))
+            except Exception:
+                pass
     candidates += [
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         Path(__file__).resolve().parent / "assets" / ("Inter-Bold.ttf" if bold else "Inter-Regular.ttf"),
+        Path(f"/usr/share/fonts/truetype/dejavu/DejaVuSans-{weight}.ttf"),
     ]
+    seen = set()
     for path in candidates:
         try:
-            if path.exists():
-                return ImageFont.truetype(str(path), size)
+            key = str(path)
+            if key in seen or not Path(key).exists():
+                continue
+            seen.add(key)
+            return ImageFont.truetype(key, size)
+        except Exception:
+            continue
+    for name in ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
         except Exception:
             continue
     try:
-        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+        return ImageFont.load_default(size)
     except Exception:
         return ImageFont.load_default()
 

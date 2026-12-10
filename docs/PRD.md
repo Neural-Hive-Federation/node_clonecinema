@@ -78,7 +78,25 @@ Middleware `server/middleware/checkCredits.ts`:
 
 **Corrección técnica al documento original:** `Wan2.1-I2V-1.3B-Diffusers` no existe. Wan 2.1 publica T2V 1.3B (`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`) e I2V a partir de 14B (`Wan-AI/Wan2.1-I2V-14B-480P-Diffusers`). El notebook usa el I2V 14B 480p con `enable_model_cpu_offload()` y `bfloat16`, y permite cambiar el modelo con `WAN_MODEL_ID`. En T4 el clip tarda bastante más que los ~2 minutos de Flux: la cola y el sondeo son obligatorios, no un extra.
 
-### 3.4 Wompi
+### 3.4 Modos de producción aislados (`clone`, `ad`, `saga`, `rpg`)
+
+Cada modo vive en `server/modes/<modo>` y `src/modes/<modo>`, con su propio prompt, esquema, router y
+contrato. `server/modes/registry.ts` es el único punto que los conoce; `server.ts` solo monta:
+
+- `/api/modes/<modo>/...` → routers aislados.
+- `/api/ai/chat` y `/api/viral/analyze` → `modeDelegate()`, que elige el handler por `body.mode`.
+
+| Modo | Estado persistido |
+| --- | --- |
+| `clone` | `shots`, `viralDNA`, reparto |
+| `ad` | `shots`, producto, copy |
+| `saga` | `shots`, continuidad |
+| `rpg` | `projects.game_state` (episodio, HUD, decisiones, activos, MP4 maestro) |
+
+El modo `rpg` no usa `Shot` ni `applyPlan()`: el chat devuelve `episodePlan` + `gameState` y el render
+lo ejecuta `server/modes/rpg/executor.ts` en cuatro fases (activos → audio → video → ensamblaje).
+
+### 3.5 Wompi
 
 - `POST /api/wompi/checkout` con el paquete elegido → URL de checkout con `signature:integrity = SHA256(reference + amountInCents + currency + integritySecret)`.
 - `POST /api/v1/webhooks/wompi` valida `signature.checksum = SHA256(valores de signature.properties + timestamp + eventsSecret)` y, ante `transaction.updated` con `APPROVED`, acredita con `credit_purchase` (idempotente por referencia).
@@ -118,7 +136,8 @@ Cada módulo se degrada de forma explícita: si falta su configuración, su endp
 
 ## 7. Límites conocidos
 
-1. **Un kernel por tarea, una versión por job.** `kaggle kernels output` descarga la última versión: dos generaciones simultáneas del mismo tipo pueden descargar el artefacto de la otra. El backend serializa los pushes en memoria; para varias instancias hace falta una cola real (QStash, pg-boss) o separar kernels por usuario.
+1. **El render RPG necesita Python y FFmpeg.** En Vercel `POST /api/modes/rpg/render-episode` responde 503 sin cobrar créditos; el chat y las decisiones sí funcionan. El ensamblaje corre en el backend local o en un worker con Python.
+2. **Un kernel por tarea, una versión por job.** `kaggle kernels output` descarga la última versión: dos generaciones simultáneas del mismo tipo pueden descargar el artefacto de la otra. El backend serializa los pushes en memoria; para varias instancias hace falta una cola real (QStash, pg-boss) o separar kernels por usuario.
 2. **Jobs en `ai_jobs` + memoria.** El estado sobrevive a reinicios, pero el push inicial vive en la instancia que lo creó. En serverless conviene mover el disparo a un worker siempre encendido.
 3. **Los renders son clips.** El montaje final y la música siguen siendo externos.
 4. **No se descarga video de terceros.** El clon viral trabaja con metadatos públicos y la referencia que aporta el usuario.

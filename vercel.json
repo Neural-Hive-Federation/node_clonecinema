@@ -2,6 +2,12 @@
   "framework": "vite",
   "buildCommand": "vite build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/**/*.ts": {
+      "maxDuration": 60,
+      "includeFiles": ["kaggle/**", "tools/rpg_*.py"]
+    }
+  },
   "rewrites": [
     { "source": "/api/health", "destination": "/api/config?action=health" },
     { "source": "/api/account/me", "destination": "/api/config?action=account" },

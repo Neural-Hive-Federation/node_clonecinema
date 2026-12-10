@@ -12,7 +12,7 @@ export interface Job {
   userId: string | null;
   kind: KaggleTask;
   status: JobStatus;
-  provider: "kaggle" | "gemini";
+  provider: "kaggle" | "gemini" | "rpg_kaggle";
   kernelRef: string | null;
   prompt: string;
   inputUrl: string | null;

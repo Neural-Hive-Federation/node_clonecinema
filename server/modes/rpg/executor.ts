@@ -30,6 +30,7 @@ import { downloadKernelOutput, kernelStatus, submitKernelJob } from "../../lib/k
 import { generateWanVideo, getWanGateway } from "../../lib/comfyWan";
 import { storeAsset } from "../../lib/storage";
 import { supabaseAdmin } from "../../lib/supabase";
+import { dispatchEpisodeKernel } from "./cloudRender";
 import { animateTalkingPortrait } from "./sadtalkerClient";
 
 /* ------------------------------------------------------------------ *
@@ -49,6 +50,9 @@ export interface RpgRenderJob {
   progress: number;
   message: string;
   creditsCharged: number;
+  /** `rpg_kaggle` compila el episodio en la nube; `local` usa este proceso. */
+  provider: "local" | "rpg_kaggle";
+  kernelRef: string | null;
   masterVideoUrl?: string;
   error?: string;
   phaseLog: string[];
@@ -94,7 +98,31 @@ interface RenderRow {
   output_url?: string | null;
   error?: string | null;
   prompt?: string | null;
+  provider?: string | null;
+  kernel_ref?: string | null;
+  user_id?: string | null;
+  credits_charged?: number | null;
+  metadata?: any;
   updated_at?: string | null;
+}
+
+/** Contexto inmutable del job: sobrevive a reinicios y cold starts. */
+function parseRenderContext(prompt: string | null | undefined): {
+  projectId?: string;
+  userId?: string | null;
+  creditsCharged?: number;
+} {
+  if (!prompt || !prompt.startsWith("RPG_RENDER:")) return {};
+  try {
+    const parsed = JSON.parse(prompt.slice("RPG_RENDER:".length));
+    return {
+      projectId: typeof parsed.projectId === "string" ? parsed.projectId : undefined,
+      userId: typeof parsed.userId === "string" ? parsed.userId : null,
+      creditsCharged: Number(parsed.creditsCharged || 0),
+    };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -159,19 +187,23 @@ export async function loadPersistedRender(jobId: string): Promise<RpgRenderJob |
 
   const row = data as RenderRow;
   const legacy = parseLegacyProgress(row.prompt);
+  const context = parseRenderContext(row.prompt);
+  const metadata = (row.metadata || {}) as Record<string, any>;
   const status: RpgRenderStatus =
     row.status === "done" ? "completed" : row.status === "error" ? "failed" : row.status === "queued" ? "queued" : "running";
   const phase = (row.phase as RpgRenderPhase | null) || (legacy.phase as RpgRenderPhase | undefined) || (status === "completed" ? "completed" : status === "failed" ? "failed" : "queued");
 
   return {
     jobId,
-    projectId: "",
-    userId: null,
+    projectId: String(metadata.projectId || context.projectId || ""),
+    userId: row.user_id || context.userId || null,
     status,
     phase,
     progress: typeof row.progress === "number" ? row.progress : legacy.progress ?? (status === "completed" ? 100 : 0),
     message: legacy.message || (status === "completed" ? "Episodio maestro listo." : "Estado leído desde ai_jobs."),
-    creditsCharged: 0,
+    creditsCharged: Number(row.credits_charged || context.creditsCharged || 0),
+    provider: row.provider === "rpg_kaggle" ? "rpg_kaggle" : "local",
+    kernelRef: row.kernel_ref || null,
     masterVideoUrl: row.output_url || undefined,
     error: row.error || undefined,
     phaseLog: [],
@@ -240,10 +272,12 @@ function runPython(args: string[], timeoutMs = 15 * 60 * 1000): Promise<string> 
  * ------------------------------------------------------------------ */
 
 export const ASSEMBLY_REQUIRED_MESSAGE =
-  "El ensamblaje final FFmpeg requiere ejecutar el servidor backend local con Python/FFmpeg activo.";
+  "El episodio necesita un motor de ensamblaje: Kaggle (KAGGLE_USERNAME/KAGGLE_KEY) o Python/FFmpeg local.";
 
 export interface RenderEnvironment {
   ok: boolean;
+  /** `kaggle` compila en la nube; `local` ejecuta este proceso. */
+  mode: "kaggle" | "local";
   python: string;
   /** Piezas que faltan: "python", "numpy", "ffmpeg". */
   missing: string[];
@@ -262,24 +296,22 @@ function probe(command: string, args: string[], timeoutMs = 20000): boolean {
 }
 
 /**
- * El compositor y el audio son scripts Python que llaman a FFmpeg. En Vercel
- * no existe ninguno de los dos: el render debe esperar al backend local.
+ * Elige el motor del episodio: Kaggle en la nube si hay credenciales, o
+ * Python/FFmpeg de esta máquina. `RPG_RENDER_LOCAL=1` fuerza el modo local.
  */
 export function checkRenderEnvironment(): RenderEnvironment {
   if (cachedEnvironment) return cachedEnvironment;
 
   const python = pythonExe();
-  const missing: string[] = [];
+  const forcedLocal = process.env.RPG_RENDER_LOCAL === "1";
+  const cloudReady = !forcedLocal && Boolean(config.kaggle.username && config.kaggle.key);
 
-  if (process.env.VERCEL) {
-    cachedEnvironment = {
-      ok: false,
-      python,
-      missing: ["python", "ffmpeg"],
-      message: `${ASSEMBLY_REQUIRED_MESSAGE} Vercel no incluye Python ni FFmpeg.`,
-    };
+  if (cloudReady) {
+    cachedEnvironment = { ok: true, mode: "kaggle", python, missing: [] };
     return cachedEnvironment;
   }
+
+  const missing: string[] = [];
 
   if (!probe(python, ["--version"])) {
     missing.push("python");
@@ -289,8 +321,14 @@ export function checkRenderEnvironment(): RenderEnvironment {
   }
 
   cachedEnvironment = missing.length
-    ? { ok: false, python, missing, message: `${ASSEMBLY_REQUIRED_MESSAGE} Falta: ${missing.join(", ")}.` }
-    : { ok: true, python, missing: [] };
+    ? {
+        ok: false,
+        mode: "local",
+        python,
+        missing,
+        message: `${ASSEMBLY_REQUIRED_MESSAGE} Falta: ${missing.join(", ")}.`,
+      }
+    : { ok: true, mode: "local", python, missing: [] };
 
   return cachedEnvironment;
 }
@@ -691,10 +729,10 @@ async function executeEpisode({ job, plan, gameState }: ExecuteInput): Promise<v
       await saveJob(dbJob);
     }
 
-    // Sin Python/FFmpeg el episodio no puede ensamblarse: falla claro y con reembolso.
+    // El pipeline local exige Python/FFmpeg: si no están, falla claro y con reembolso.
     const environment = checkRenderEnvironment();
-    if (!environment.ok) {
-      throw new Error(environment.message || ASSEMBLY_REQUIRED_MESSAGE);
+    if (environment.mode !== "local" || !environment.ok) {
+      throw new Error("El pipeline local no está activo en este entorno; usa el despacho a Kaggle.");
     }
 
     setPhase(job, "assets", 5, "Generando retratos, escenarios y props.");
@@ -804,11 +842,11 @@ export async function startEpisodeRender(input: {
   projectId: string;
   userId: string | null;
   episodePlan?: RpgEpisodePlan;
-}): Promise<{ jobId: string; creditsCharged: number; balance: number | null }> {
+}): Promise<{ jobId: string; creditsCharged: number; balance: number | null; mode: "kaggle" | "local" }> {
   const projectId = String(input.projectId || "").trim();
   if (!projectId) throw new Error("Falta projectId.");
 
-  // Se rechaza antes de cobrar: sin Python/FFmpeg no hay episodio y no se debita nada.
+  // Se rechaza antes de cobrar: sin motor de ensamblaje no hay episodio.
   const environment = checkRenderEnvironment();
   if (!environment.ok) {
     throw Object.assign(new Error(environment.message || ASSEMBLY_REQUIRED_MESSAGE), {
@@ -845,14 +883,26 @@ export async function startEpisodeRender(input: {
     balance = debit.balance;
   }
 
+  const now = new Date().toISOString();
+  // Contexto inmutable: `loadPersistedRender` lo recupera tras un cold start.
+  const context = {
+    modeId: "rpg",
+    projectId,
+    userId: input.userId,
+    creditsCharged: charged,
+    episodeTitle: plan.episodeTitle,
+    scenes: plan.scenes.length,
+    renderMode: environment.mode,
+  };
+
   const dbJob = await createJob({
     userId: input.userId,
     kind: "video",
-    prompt: `RPG ${plan.episodeTitle}: ${plan.scenes.length} escenas, ${plan.choices.length} decisiones`,
+    provider: environment.mode === "kaggle" ? "rpg_kaggle" : "kaggle",
+    prompt: `RPG_RENDER:${JSON.stringify(context)}`,
     creditsCharged: charged,
   });
 
-  const now = new Date().toISOString();
   const job: RpgRenderJob = {
     jobId: dbJob.id,
     projectId,
@@ -860,16 +910,47 @@ export async function startEpisodeRender(input: {
     status: "running",
     phase: "queued",
     progress: 0,
-    message: "En cola.",
+    message: environment.mode === "kaggle" ? "Despachando el episodio a Kaggle." : "En cola local.",
     creditsCharged: charged,
-    phaseLog: [`${now} · queued · Episodio aceptado.`],
+    provider: environment.mode === "kaggle" ? "rpg_kaggle" : "local",
+    kernelRef: null,
+    phaseLog: [`${now} · queued · Episodio aceptado (${environment.mode}).`],
     createdAt: now,
     updatedAt: now,
   };
-  remember(job);
 
+  if (environment.mode === "kaggle") {
+    try {
+      const { kernelRef } = await dispatchEpisodeKernel({
+        jobId: job.jobId,
+        projectId,
+        userId: input.userId,
+        plan,
+        gameState: base,
+        creditsCharged: charged,
+      });
+      job.kernelRef = kernelRef;
+      job.message = "Episodio despachado a la GPU de Kaggle.";
+      job.phaseLog.push(`${new Date().toISOString()} · queued · kernel ${kernelRef}`);
+      dbJob.kernelRef = kernelRef;
+      dbJob.status = "running";
+      await saveJob(dbJob);
+      remember(job);
+      return { jobId: job.jobId, creditsCharged: charged, balance, mode: environment.mode };
+    } catch (err: any) {
+      const message = err?.message || "No se pudo despachar el episodio a Kaggle.";
+      job.status = "failed";
+      job.error = message;
+      remember(job);
+      // `failJob` devuelve los créditos cobrados en este despacho.
+      await failJob(dbJob, message).catch(() => null);
+      throw Object.assign(new Error(message), { status: 502 });
+    }
+  }
+
+  remember(job);
   // Se ejecuta fuera del ciclo de la petición: el cliente consulta /status.
   void executeEpisode({ job, plan, gameState: base });
 
-  return { jobId: job.jobId, creditsCharged: charged, balance };
+  return { jobId: job.jobId, creditsCharged: charged, balance, mode: environment.mode };
 }
