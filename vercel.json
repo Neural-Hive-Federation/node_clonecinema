@@ -5,7 +5,7 @@
   "functions": {
     "api/**/*.ts": {
       "maxDuration": 60,
-      "includeFiles": ["kaggle/**", "tools/rpg_*.py"]
+      "includeFiles": "{kaggle/**,tools/rpg_*.py}"
     }
   },
   "rewrites": [
