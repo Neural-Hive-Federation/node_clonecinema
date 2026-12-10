@@ -42,6 +42,9 @@ function buildApp(): Express {
 
   // Compatibilidad: las rutas históricas delegan en el modo pedido.
   app.post("/api/ai/chat", modeDelegate("chat"));
+  // Vercel tiene un tope de 12 funciones en el plan Hobby: `/api/ai/chat` se
+  // reescribe a `/api/modes/chat` y se atiende desde este mismo catch-all.
+  app.post("/api/modes/chat", modeDelegate("chat"));
   app.post("/api/viral/analyze", modeDelegate("analyze"));
 
   app.use((req: Request, res: Response) => {

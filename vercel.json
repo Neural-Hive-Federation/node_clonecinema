@@ -9,6 +9,7 @@
     }
   },
   "rewrites": [
+    { "source": "/api/ai/chat", "destination": "/api/modes/chat" },
     { "source": "/api/health", "destination": "/api/config?action=health" },
     { "source": "/api/account/me", "destination": "/api/config?action=account" },
     { "source": "/api/voice/register", "destination": "/api/wan/register?type=voice" },
