@@ -365,7 +365,7 @@ export async function generateWanVideo(req: WanGenerationRequest): Promise<WanGe
         } catch {}
       });
 
-      ws.on("error", (err) => {
+      ws.on("error", (err: Error) => {
         console.warn(`[comfyWan] Error de WebSocket (${err.message}), verificando estado por HTTP...`);
       });
     }
