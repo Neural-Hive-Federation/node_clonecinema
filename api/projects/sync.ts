@@ -1,11 +1,50 @@
-import { serviceClientFromEnv } from "../../server/lib/supabaseClient";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-function getSupabaseAdmin() {
+/**
+ * Sincronización de proyectos con Supabase.
+ *
+ * Autocontenido a propósito: Vercel compila `api/**` como funciones aisladas y
+ * un import relativo a `server/**` puede fallar en runtime (500
+ * `ERR_MODULE_NOT_FOUND`). Por eso el cliente se crea aquí.
+ *
+ * Todas las respuestas son `200` con `success: false` cuando algo falla: el
+ * cliente es anónimo (modo invitado) y nunca debe romper la interfaz.
+ */
+
+function getSupabaseAdmin(): SupabaseClient | null {
   if (typeof (globalThis as any).WebSocket === "undefined") {
     (globalThis as any).WebSocket = class {};
   }
-  // Compatible con llaves JWT antiguas y con el formato nuevo `sb_secret_...`.
-  return serviceClientFromEnv();
+
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SECRET_KEYS?.split(",")[0]?.trim() ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    "";
+
+  if (!url || !key) return null;
+
+  // Las llaves nuevas `sb_secret_...` no son JWT: se envían solo en `apikey`.
+  const isLegacyJwt = key.startsWith("eyJ");
+  const patchedFetch = isLegacyJwt
+    ? undefined
+    : ((input: any, init: any = {}) => {
+        const headers = new Headers(init?.headers || {});
+        headers.set("apikey", key);
+        const auth = headers.get("authorization");
+        if (auth && auth.replace(/^Bearer\s+/i, "").trim() === key) {
+          headers.delete("authorization");
+        }
+        return fetch(input, { ...init, headers });
+      });
+
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    ...(patchedFetch ? { global: { fetch: patchedFetch as typeof fetch } } : {}),
+  });
 }
 
 /** El estado de juego del modo rpg se guarda tal cual en `projects.game_state`. */
@@ -75,36 +114,46 @@ function fromDbRow(r: any) {
   };
 }
 
-export default async function handler(req: any, res: any) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) {
-    return res.status(200).json({ success: false, warning: "Supabase no configurado" });
+/** Vercel puede entregar el cuerpo como string; aquí se normaliza. */
+function readBody(req: any): any {
+  const raw = req?.body;
+  if (typeof raw !== "string") return raw || {};
+  try {
+    return raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    return {};
   }
+}
 
-  if (req.method === "GET") {
-    try {
+export default async function handler(req: any, res: any) {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return res.status(200).json({ success: false, warning: "Supabase no configurado" });
+    }
+
+    if (req.method === "GET") {
       const { data, error } = await supabase
         .from("projects")
         .select("*")
         .order("updated_at", { ascending: false });
 
       if (error) {
+        console.error("[projects/sync GET]", error.message);
         return res.status(200).json({ success: false, error: error.message });
       }
 
       const projects = (data || []).map(fromDbRow);
       return res.status(200).json({ success: true, projects });
-    } catch (err: any) {
-      return res.status(200).json({ success: false, error: err?.message || String(err) });
     }
-  }
 
-  if (req.method === "POST") {
-    try {
-      const body = req.body;
+    if (req.method === "POST") {
+      const body = readBody(req);
       const project = body?.project;
       if (!project || !project.id) {
-        return res.status(400).json({ error: "Falta el objeto project o project.id" });
+        return res.status(200).json({ success: false, error: "Falta el objeto project o project.id" });
       }
 
       const row = toDbRow(project);
@@ -155,21 +204,27 @@ export default async function handler(req: any, res: any) {
 
       // Si la columna `game_state` todavía no existe (migración 0005 pendiente),
       // se guarda el resto del proyecto en vez de perder la sincronización.
-      if (error && /game_state/i.test(error.message) && "game_state" in row) {
+      if (error && /game_state/i.test(error.message) && "game_state" in (row as any)) {
         const { game_state: _ignored, ...withoutGameState } = row as any;
         const retry = await supabase.from("projects").upsert(withoutGameState, { onConflict: "id" });
         error = retry.error;
       }
 
       if (error) {
-        return res.status(500).json({ success: false, error: error.message });
+        console.error("[projects/sync POST]", error.message);
+        return res.status(200).json({ success: false, error: error.message });
       }
 
       return res.status(200).json({ success: true, id: project.id });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message || String(err) });
     }
-  }
 
-  return res.status(405).json({ error: "Method not allowed" });
+    return res.status(200).json({ success: false, error: "Method not allowed" });
+  } catch (err: any) {
+    console.error("[projects/sync] fallo:", err?.message || err);
+    return res.status(200).json({
+      success: false,
+      error: err?.message || String(err),
+      hint: "Revisa SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY en Vercel.",
+    });
+  }
 }

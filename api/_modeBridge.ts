@@ -43,7 +43,7 @@ function buildApp(): Express {
   // Compatibilidad: las rutas históricas delegan en el modo pedido.
   app.post("/api/ai/chat", modeDelegate("chat"));
   // Vercel tiene un tope de 12 funciones en el plan Hobby: `/api/ai/chat` se
-  // reescribe a `/api/modes/chat` y se atiende desde este mismo catch-all.
+  // reescribe a `/api/modes?path=chat` y se atiende desde este mismo handler.
   app.post("/api/modes/chat", modeDelegate("chat"));
   app.post("/api/viral/analyze", modeDelegate("analyze"));
 
@@ -69,21 +69,42 @@ function app(): Express {
   return cachedApp;
 }
 
+/**
+ * Reconstruye la ruta real del modo.
+ *
+ * Vercel entrega la función como `/api/modes` y deja el resto de la ruta en
+ * `?path=rpg/chat` (rewrite de `vercel.json`). En local, el runtime ya entrega
+ * `/api/modes/rpg/chat`. Aquí se cubren los dos casos.
+ */
+function resolveUrl(req: any): string {
+  const raw = String(req.url || "/");
+  const queryIndex = raw.indexOf("?");
+  const pathPart = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
+  const queryPart = queryIndex >= 0 ? raw.slice(queryIndex + 1) : "";
+
+  const param = req.query?.path ?? req.query?.modePath;
+  const joined = (Array.isArray(param) ? param.join("/") : String(param || ""))
+    .trim()
+    .replace(/^\/+/, "");
+
+  if (!joined) return pathPart.startsWith("/") ? raw : `/${raw}`;
+
+  // Se descarta `path` de la query para que los routers no la vean.
+  const cleanQuery = queryPart
+    .split("&")
+    .filter((pair) => pair && !/^(path|modePath)=/.test(pair))
+    .join("&");
+
+  const full = joined.startsWith("api/modes/") || joined === "api/modes"
+    ? `/${joined}`
+    : `/api/modes/${joined}`;
+
+  return cleanQuery ? `${full}?${cleanQuery}` : full;
+}
+
 export default function modeBridge(req: any, res: any) {
   try {
-    const url = String(req.url || "/");
-    const pathParam = req.query?.path;
-    const joined = Array.isArray(pathParam) ? pathParam.join("/") : String(pathParam || "");
-
-    // Si el runtime ya quitó el prefijo, se reconstruye la URL original.
-    if (joined && !url.startsWith("/api/modes")) {
-      const queryIndex = url.indexOf("?");
-      const search = queryIndex >= 0 ? url.slice(queryIndex) : "";
-      req.url = `/api/modes/${joined}${search}`;
-    } else if (!url.startsWith("/")) {
-      req.url = `/${url}`;
-    }
-
+    req.url = resolveUrl(req);
     app()(req, res);
   } catch (err: any) {
     console.error("[mode-bridge] fallo al despachar:", err?.message || err);

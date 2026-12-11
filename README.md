@@ -170,7 +170,7 @@ generar imágenes, voz o video reales. La interfaz lo indica en la barra lateral
 
 Vercel no ejecuta `server.ts`; cada ruta es una función. El puente está en `api/_modeBridge.ts`:
 
-- `api/modes/[...path].ts` atiende todo `/api/modes/<modo>/*` con el mismo Express del servidor local.
+- `api/modes/index.ts` atiende todo `/api/modes/<modo>/*` con el mismo Express del servidor local. `vercel.json` reescribe `/api/modes/(.*)` a `/api/modes?path=$1` y el puente reconstruye la ruta original.
 - `api/ai/chat.ts` usa `modeDelegate()`, igual que en local.
 - El puente no usa `express.json()`: Vercel ya leyó el cuerpo y volver a leerlo colgaría la función.
 
