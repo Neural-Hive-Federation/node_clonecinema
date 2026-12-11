@@ -6,8 +6,8 @@ import type {
   RpgGameState,
   RpgHudStat,
   RpgSceneNode,
-} from "../../../src/modes/rpg/types";
-import type { AnalyzeContext } from "../types";
+} from "../../../src/modes/rpg/types.js";
+import type { AnalyzeContext } from "../types.js";
 
 /* ------------------------------------------------------------------ *
  * Perfil inicial: fantasía oscura con picardía, espionaje, combate

@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { config, publicConfig } from "../lib/config";
-import { getBalance } from "../lib/credits";
-import { resolveUser, supabaseAdmin } from "../lib/supabase";
-import { requireAuth } from "../middleware/checkCredits";
+import { config, publicConfig } from "../lib/config.js";
+import { getBalance } from "../lib/credits.js";
+import { resolveUser, supabaseAdmin } from "../lib/supabase.js";
+import { requireAuth } from "../middleware/checkCredits.js";
 import "../types";
 
 export const accountRouter = Router();

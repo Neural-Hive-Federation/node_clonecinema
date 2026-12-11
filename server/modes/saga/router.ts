@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { createModeHandler } from "../runtime";
-import type { ModeHandlers, ModeModule } from "../types";
-import { sagaPrompt } from "./prompt";
-import { sagaChatSchema, sagaPlanSchema } from "./schema";
+import { createModeHandler } from "../runtime.js";
+import type { ModeHandlers, ModeModule } from "../types.js";
+import { sagaPrompt } from "./prompt.js";
+import { sagaChatSchema, sagaPlanSchema } from "./schema.js";
 
 export const sagaModule: ModeModule = {
   ...sagaPrompt,

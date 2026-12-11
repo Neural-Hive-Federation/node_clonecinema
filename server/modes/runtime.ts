@@ -1,9 +1,9 @@
 import type { Request, Response } from "express";
-import { generateWithFallback, getGenAI, parseJson } from "../lib/gemini";
-import { detectPlatform, fetchOEmbed } from "../lib/linkMeta";
-import { detectScoutSearch, runScoutSearch } from "../lib/scout";
-import { wantsPlan } from "./shared";
-import type { ModeModule, SourceMeta } from "./types";
+import { generateWithFallback, getGenAI, parseJson } from "../lib/gemini.js";
+import { detectPlatform, fetchOEmbed } from "../lib/linkMeta.js";
+import { detectScoutSearch, runScoutSearch } from "../lib/scout.js";
+import { wantsPlan } from "./shared.js";
+import type { ModeModule, SourceMeta } from "./types.js";
 
 /**
  * Motor HTTP genérico de un modo. No conoce condiciones de modo: todo lo que

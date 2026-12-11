@@ -1,5 +1,5 @@
 import { Type } from "@google/genai";
-import { PLAN_REQUIRED, chatSchemaFor, planProperties } from "../shared";
+import { PLAN_REQUIRED, chatSchemaFor, planProperties } from "../shared.js";
 
 /** Esquema del plan del modo anuncio. `mode` solo admite "ad". */
 export const adPlanSchema = {

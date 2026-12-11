@@ -1,6 +1,6 @@
 import type { Response } from "express";
-import { config } from "./config";
-import { getGenAI } from "./gemini";
+import { config } from "./config.js";
+import { getGenAI } from "./gemini.js";
 
 /** Inicia un render de Veo y devuelve el nombre de la operación. */
 export async function startVeo(prompt: string, aspectRatio: string): Promise<string> {

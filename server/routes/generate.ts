@@ -1,13 +1,13 @@
 import { Router } from "express";
-import { config, missingFor } from "../lib/config";
-import { generateGeminiImage } from "../lib/gemini";
-import { advanceJob, completeJob, createJob, failJob, getJob, saveJob, type Job } from "../lib/jobs";
-import { submitKernelJob, type KaggleTask } from "../lib/kaggle";
-import { readAssetAsBase64 } from "../lib/storage";
-import { resolveUser } from "../lib/supabase";
-import { startVeo, veoStatus } from "../lib/veo";
-import { getWanGateway, generateWanVideo } from "../lib/comfyWan";
-import { checkCredits } from "../middleware/checkCredits";
+import { config, missingFor } from "../lib/config.js";
+import { generateGeminiImage } from "../lib/gemini.js";
+import { advanceJob, completeJob, createJob, failJob, getJob, saveJob, type Job } from "../lib/jobs.js";
+import { submitKernelJob, type KaggleTask } from "../lib/kaggle.js";
+import { readAssetAsBase64 } from "../lib/storage.js";
+import { resolveUser } from "../lib/supabase.js";
+import { startVeo, veoStatus } from "../lib/veo.js";
+import { getWanGateway, generateWanVideo } from "../lib/comfyWan.js";
+import { checkCredits } from "../middleware/checkCredits.js";
 import "../types";
 
 export const generateRouter = Router();
@@ -31,7 +31,7 @@ generateRouter.post("/wan/keepalive", async (_req, res) => {
 
 /** Apagado intencional desde el frontend para ahorrar cuota de GPU */
 generateRouter.post("/wan/shutdown", async (_req, res) => {
-  const { supabaseAdmin } = await import("../lib/supabase");
+  const { supabaseAdmin } = await import("../lib/supabase.js");
   const db = supabaseAdmin();
   if (db) {
     await db.from("ai_jobs").upsert({

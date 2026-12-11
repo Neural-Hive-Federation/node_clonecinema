@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import type { Mode } from "../types";
+import type { Mode } from "../types.js";
 
 /** Modos de producción que conoce el backend. */
 export type { Mode };

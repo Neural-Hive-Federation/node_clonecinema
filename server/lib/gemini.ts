@@ -1,5 +1,5 @@
 import { GoogleGenAI, Modality } from "@google/genai";
-import { config } from "./config";
+import { config } from "./config.js";
 
 export function getGenAI(): GoogleGenAI | null {
   if (!config.gemini.apiKey) return null;

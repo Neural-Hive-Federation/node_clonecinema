@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
-import { config } from "./config";
-import { supabaseAdmin } from "./supabase";
+import { config } from "./config.js";
+import { supabaseAdmin } from "./supabase.js";
 
 export type AssetKind = "image" | "video";
 

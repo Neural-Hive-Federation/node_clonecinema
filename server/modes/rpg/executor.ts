@@ -21,17 +21,17 @@ import type {
   RpgEpisodePlan,
   RpgGameState,
   RpgSceneNode,
-} from "../../../src/modes/rpg/types";
-import { config } from "../../lib/config";
-import { debitCredits, refundCredits } from "../../lib/credits";
-import { generateGeminiImage, generateGeminiSpeech } from "../../lib/gemini";
-import { createJob, completeJob, failJob, getJob, saveJob, type Job } from "../../lib/jobs";
-import { downloadKernelOutput, kernelStatus, submitKernelJob } from "../../lib/kaggle";
-import { generateWanVideo, getWanGateway } from "../../lib/comfyWan";
-import { storeAsset } from "../../lib/storage";
-import { supabaseAdmin } from "../../lib/supabase";
-import { dispatchEpisodeKernel } from "./cloudRender";
-import { animateTalkingPortrait } from "./sadtalkerClient";
+} from "../../../src/modes/rpg/types.js";
+import { config } from "../../lib/config.js";
+import { debitCredits, refundCredits } from "../../lib/credits.js";
+import { generateGeminiImage, generateGeminiSpeech } from "../../lib/gemini.js";
+import { createJob, completeJob, failJob, getJob, saveJob, type Job } from "../../lib/jobs.js";
+import { downloadKernelOutput, kernelStatus, submitKernelJob } from "../../lib/kaggle.js";
+import { generateWanVideo, getWanGateway } from "../../lib/comfyWan.js";
+import { storeAsset } from "../../lib/storage.js";
+import { supabaseAdmin } from "../../lib/supabase.js";
+import { dispatchEpisodeKernel } from "./cloudRender.js";
+import { animateTalkingPortrait } from "./sadtalkerClient.js";
 
 /* ------------------------------------------------------------------ *
  * Tipos del job

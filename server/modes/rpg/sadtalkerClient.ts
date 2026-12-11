@@ -8,9 +8,9 @@
  *  - Envía el trabajo, sondea el estado y descarga el MP4 animado.
  */
 
-import { config } from "../../lib/config";
-import { storeAsset } from "../../lib/storage";
-import { supabaseAdmin } from "../../lib/supabase";
+import { config } from "../../lib/config.js";
+import { storeAsset } from "../../lib/storage.js";
+import { supabaseAdmin } from "../../lib/supabase.js";
 
 /** Fila reservada en `ai_jobs` que representa el nodo SadTalker (igual patrón que Wan). */
 export const SADTALKER_RESERVED_ID = "a0000000-0000-0000-0000-000000000003";

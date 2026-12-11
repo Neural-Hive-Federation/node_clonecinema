@@ -6,35 +6,28 @@
  * `/api/modes?path=$1` y este archivo reconstruye la URL original
  * (ver `api/_modeBridge.ts`).
  *
- * El puente se carga con `import()` diferido: si un módulo falla al inicializar
- * (por ejemplo una dependencia nativa de render), la función responde JSON con
- * el error en vez de morir con `FUNCTION_INVOCATION_FAILED`.
+ * El puente se importa de forma estática y con extensión `.js`: así Vercel
+ * empaqueta el archivo junto a la función. Un `import()` dinámico sin extensión
+ * dejaba el módulo fuera del despliegue y la función fallaba con
+ * `Cannot find module '/var/task/api/_modeBridge'`.
+ *
+ * Los módulos pesados de render (`executor`, `cloudRender`, `sadtalkerClient`)
+ * se cargan dentro de los handlers con `await import()`, así que no entran al
+ * iniciar la función.
  *
  * Cubre chat, resolve-choice, analyze, render-episode, status/:jobId,
  * node/status y node/shutdown de los cuatro modos.
  */
 
+import modeBridge from "../_modeBridge.js";
+
 type Bridge = (req: any, res: any) => void | Promise<void>;
-
-let bridgePromise: Promise<Bridge> | null = null;
-
-function loadBridge(): Promise<Bridge> {
-  if (!bridgePromise) {
-    bridgePromise = import("../_modeBridge").then((mod) => mod.default as Bridge);
-    // Un fallo de carga no debe quedar cacheado para siempre.
-    bridgePromise.catch(() => {
-      bridgePromise = null;
-    });
-  }
-  return bridgePromise;
-}
 
 export default async function handler(req: any, res: any) {
   try {
-    const bridge = await loadBridge();
-    return await bridge(req, res);
+    return await (modeBridge as Bridge)(req, res);
   } catch (err: any) {
-    console.error("[api/modes] fallo al cargar el puente:", err?.stack || err?.message || err);
+    console.error("[api/modes] fallo al despachar:", err?.stack || err?.message || err);
     if (res.headersSent) return;
     res.statusCode = 500;
     res.setHeader("Content-Type", "application/json");

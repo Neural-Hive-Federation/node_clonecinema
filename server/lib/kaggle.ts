@@ -2,7 +2,7 @@ import { spawn } from "child_process";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { config } from "./config";
+import { config } from "./config.js";
 
 export type KaggleTask = "image" | "flux_redux" | "video";
 export type KernelStatus = "queued" | "running" | "done" | "error";

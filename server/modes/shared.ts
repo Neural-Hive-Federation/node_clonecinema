@@ -1,5 +1,5 @@
 import { Type } from "@google/genai";
-import type { Beat, LocalPlanInput, Mode } from "./types";
+import type { Beat, LocalPlanInput, Mode } from "./types.js";
 
 /* ------------------------------------------------------------------ *
  * Brief: quita la orden y deja el sujeto

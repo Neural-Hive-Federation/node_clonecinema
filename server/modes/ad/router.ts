@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { createModeHandler } from "../runtime";
-import type { ModeHandlers, ModeModule } from "../types";
-import { adPrompt } from "./prompt";
-import { adChatSchema, adPlanSchema } from "./schema";
+import { createModeHandler } from "../runtime.js";
+import type { ModeHandlers, ModeModule } from "../types.js";
+import { adPrompt } from "./prompt.js";
+import { adChatSchema, adPlanSchema } from "./schema.js";
 
 export const adModule: ModeModule = {
   ...adPrompt,

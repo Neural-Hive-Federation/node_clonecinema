@@ -1,7 +1,7 @@
 import WebSocket from "ws";
 import { randomUUID } from "crypto";
-import { supabaseAdmin } from "./supabase";
-import { storeAsset } from "./storage";
+import { supabaseAdmin } from "./supabase.js";
+import { storeAsset } from "./storage.js";
 
 export interface WanStatus {
   online: boolean;

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
-import { config, missingFor } from "../lib/config";
-import { creditPurchase, getBalance } from "../lib/credits";
+import { config, missingFor } from "../lib/config.js";
+import { creditPurchase, getBalance } from "../lib/credits.js";
 import {
   PACKAGES,
   buildCheckoutUrl,
@@ -11,8 +11,8 @@ import {
   isChecksumValid,
   parseReference,
   type WompiEvent,
-} from "../lib/wompi";
-import { requireAuth } from "../middleware/checkCredits";
+} from "../lib/wompi.js";
+import { requireAuth } from "../middleware/checkCredits.js";
 import "../types";
 
 export const billingRouter = Router();

@@ -1,9 +1,9 @@
 import { randomUUID } from "crypto";
-import { config } from "./config";
-import { refundCredits } from "./credits";
-import { downloadKernelOutput, kernelStatus, type KaggleTask } from "./kaggle";
-import { storeAsset } from "./storage";
-import { supabaseAdmin } from "./supabase";
+import { config } from "./config.js";
+import { refundCredits } from "./credits.js";
+import { downloadKernelOutput, kernelStatus, type KaggleTask } from "./kaggle.js";
+import { storeAsset } from "./storage.js";
+import { supabaseAdmin } from "./supabase.js";
 
 export type JobStatus = "queued" | "running" | "done" | "error";
 

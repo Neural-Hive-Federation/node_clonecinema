@@ -8,17 +8,17 @@
 
 import fs from "fs/promises";
 import path from "path";
-import type { RpgEpisodePlan, RpgGameState } from "../../../src/modes/rpg/types";
-import { config } from "../../lib/config";
-import { refundCredits } from "../../lib/credits";
+import type { RpgEpisodePlan, RpgGameState } from "../../../src/modes/rpg/types.js";
+import { config } from "../../lib/config.js";
+import { refundCredits } from "../../lib/credits.js";
 import {
   getKernelSessionStatus,
   hasKaggleCredentials,
   listKernelSessionOutput,
   parseKernelRef,
   pushKernelViaRest,
-} from "../../lib/kaggleRest";
-import { supabaseAdmin } from "../../lib/supabase";
+} from "../../lib/kaggleRest.js";
+import { supabaseAdmin } from "../../lib/supabase.js";
 
 /** Slug del kernel (sin el usuario). */
 export const RPG_REMOTE_SLUG = "clonecinema-rpg-episode";

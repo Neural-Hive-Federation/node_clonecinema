@@ -1,5 +1,5 @@
-import { buildLocalPlan, genericChatReply, localPlanInput } from "../shared";
-import type { AnalyzeContext, LocalPlanInput, ModePrompt } from "../types";
+import { buildLocalPlan, genericChatReply, localPlanInput } from "../shared.js";
+import type { AnalyzeContext, LocalPlanInput, ModePrompt } from "../types.js";
 
 const BEATS = [
   {

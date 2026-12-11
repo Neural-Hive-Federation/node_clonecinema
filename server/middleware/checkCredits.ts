@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
-import { config, missingFor } from "../lib/config";
-import { debitCredits, refundCredits } from "../lib/credits";
-import { resolveUser } from "../lib/supabase";
+import { config, missingFor } from "../lib/config.js";
+import { debitCredits, refundCredits } from "../lib/credits.js";
+import { resolveUser } from "../lib/supabase.js";
 import "../types";
 
 export type CreditAction = "image" | "video";

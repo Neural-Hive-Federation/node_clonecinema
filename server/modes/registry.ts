@@ -1,9 +1,9 @@
 import type { Express, NextFunction, Request, Response, Router } from "express";
-import { adHandlers, adRouter } from "./ad/router";
-import { cloneHandlers, cloneRouter } from "./clone/router";
-import { rpgHandlers, rpgRouter } from "./rpg/router";
-import { sagaHandlers, sagaRouter } from "./saga/router";
-import { MODE_IDS, type Mode, type ModeHandlers } from "./types";
+import { adHandlers, adRouter } from "./ad/router.js";
+import { cloneHandlers, cloneRouter } from "./clone/router.js";
+import { rpgHandlers, rpgRouter } from "./rpg/router.js";
+import { sagaHandlers, sagaRouter } from "./saga/router.js";
+import { MODE_IDS, type Mode, type ModeHandlers } from "./types.js";
 
 /** Registro backend de modos: el único lugar que conoce los tres. */
 export const MODE_ROUTERS: Record<Mode, Router> = {

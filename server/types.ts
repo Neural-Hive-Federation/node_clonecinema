@@ -1,4 +1,4 @@
-import type { AuthUser } from "./lib/supabase";
+import type { AuthUser } from "./lib/supabase.js";
 
 /** Modos de producción del backend. */
 export type Mode = "clone" | "ad" | "saga" | "rpg";

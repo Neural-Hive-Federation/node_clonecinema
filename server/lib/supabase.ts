@@ -1,8 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Request } from "express";
 import WebSocket from "ws";
-import { config } from "./config";
-import { createServiceClient } from "./supabaseClient";
+import { config } from "./config.js";
+import { createServiceClient } from "./supabaseClient.js";
 
 export interface AuthUser {
   id: string;

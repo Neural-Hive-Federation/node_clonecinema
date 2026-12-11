@@ -6,7 +6,7 @@
  * el servidor local, para que `/api/modes/<modo>/*` responda idéntico.
  */
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
-import { modeDelegate, mountModeRouters } from "../server/modes/registry";
+import { modeDelegate, mountModeRouters } from "../server/modes/registry.js";
 
 let cachedApp: Express | null = null;
 

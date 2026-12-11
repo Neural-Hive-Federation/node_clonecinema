@@ -1,16 +1,16 @@
 import { Router } from "express";
-import type { Project } from "../../../src/types";
+import type { Project } from "../../../src/types.js";
 import type {
   RpgCampaignState,
   RpgChoiceLetter,
   RpgChoiceOption,
   RpgEpisodePlan,
   RpgGameState,
-} from "../../../src/modes/rpg/types";
-import { generateWithFallback, getGenAI, parseJson } from "../../lib/gemini";
-import { detectPlatform } from "../../lib/linkMeta";
-import { resolveUser } from "../../lib/supabase";
-import type { ModeHandlers, ModeModule } from "../types";
+} from "../../../src/modes/rpg/types.js";
+import { generateWithFallback, getGenAI, parseJson } from "../../lib/gemini.js";
+import { detectPlatform } from "../../lib/linkMeta.js";
+import { resolveUser } from "../../lib/supabase.js";
+import type { ModeHandlers, ModeModule } from "../types.js";
 // Render y nodo se cargan con `import()` dentro de sus handlers: `executor`
 // arrastra `fs`, `child_process` y `sharp`, y en Vercel ese peso al inicializar
 // la función provoca `FUNCTION_INVOCATION_FAILED`. /chat debe quedar ligero.
@@ -25,8 +25,8 @@ import {
   rpgAnalyzePrompt,
   rpgDirectorPrompt,
   rpgLocalChatReply,
-} from "./prompt";
-import { rpgChatSchema, rpgEpisodePlanSchema } from "./schema";
+} from "./prompt.js";
+import { rpgChatSchema, rpgEpisodePlanSchema } from "./schema.js";
 
 /* ------------------------------------------------------------------ *
  * Módulo del modo (contrato común de server/modes)
@@ -302,7 +302,7 @@ const renderEpisodeHandler = async (req: any, res: any) => {
   }
 
   try {
-    const { startEpisodeRender } = await import("./executor");
+    const { startEpisodeRender } = await import("./executor.js");
     const user = await resolveUser(req);
     const episodePlan: RpgEpisodePlan | undefined = body.episodePlan || undefined;
     const result = await startEpisodeRender({
@@ -337,7 +337,7 @@ const renderEpisodeHandler = async (req: any, res: any) => {
 const renderStatusHandler = async (req: any, res: any) => {
   const jobId = String(req.params?.jobId || "");
   // Los módulos de render se cargan solo aquí, no en /chat.
-  const { getEpisodeJob, loadPersistedRender } = await import("./executor");
+  const { getEpisodeJob, loadPersistedRender } = await import("./executor.js");
   // La base es la fuente de verdad; la caché en memoria cubre el local sin DB.
   const persisted = await loadPersistedRender(jobId);
   const local = getEpisodeJob(jobId);
@@ -348,7 +348,7 @@ const renderStatusHandler = async (req: any, res: any) => {
 
   // Episodios compilados en Kaggle: el kernel escribe fase/progreso en `ai_jobs`.
   if (persisted?.provider === "rpg_kaggle" && persisted.kernelRef) {
-    const { pollCloudRender } = await import("./cloudRender");
+    const { pollCloudRender } = await import("./cloudRender.js");
     const state = await pollCloudRender(jobId, persisted.kernelRef);
     return res.json({
       success: state.status !== "failed",
@@ -431,7 +431,7 @@ rpgRouter.get("/status/:jobId", safe(renderStatusHandler));
 /** Estado del nodo SadTalker: lo usa el watchdog del frontend. */
 rpgRouter.get("/node/status", async (_req, res) => {
   try {
-    const { sadtalkerStatus } = await import("./sadtalkerClient");
+    const { sadtalkerStatus } = await import("./sadtalkerClient.js");
     const status = await sadtalkerStatus();
     res.json({ ...status, success: true, modeId: "rpg", service: "sadtalker" });
   } catch (err: any) {
@@ -443,7 +443,7 @@ rpgRouter.get("/node/status", async (_req, res) => {
 rpgRouter.post("/node/shutdown", async (req, res) => {
   const reason = String(req.body?.reason || "FRONTEND_SHUTDOWN");
   try {
-    const { shutdownSadtalkerNode } = await import("./sadtalkerClient");
+    const { shutdownSadtalkerNode } = await import("./sadtalkerClient.js");
     const result = await shutdownSadtalkerNode(reason);
     res.json({ ...result, success: true, modeId: "rpg", service: "sadtalker" });
   } catch (err: any) {

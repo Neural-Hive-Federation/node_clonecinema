@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { createModeHandler } from "../runtime";
-import type { ModeHandlers, ModeModule } from "../types";
-import { clonePrompt } from "./prompt";
-import { cloneChatSchema, clonePlanSchema } from "./schema";
+import { createModeHandler } from "../runtime.js";
+import type { ModeHandlers, ModeModule } from "../types.js";
+import { clonePrompt } from "./prompt.js";
+import { cloneChatSchema, clonePlanSchema } from "./schema.js";
 
 export const cloneModule: ModeModule = {
   ...clonePrompt,
