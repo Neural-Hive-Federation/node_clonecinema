@@ -1,6 +1,5 @@
 import fs from "fs/promises";
 import path from "path";
-import sharp from "sharp";
 import { config } from "./config";
 import { supabaseAdmin } from "./supabase";
 
@@ -50,6 +49,9 @@ export async function compressImageBuffer(
   quality = 82
 ): Promise<{ buffer: Buffer; mime: string }> {
   try {
+    // `sharp` trae binarios nativos: se carga solo cuando hace falta comprimir,
+    // para que una función serverless que no comprime no lo inicialice.
+    const sharp = (await import("sharp")).default;
     const compressed = await sharp(buffer)
       .resize({
         width: maxDim,
