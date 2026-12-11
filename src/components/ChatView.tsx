@@ -614,6 +614,7 @@ export function ChatView({
                 }
               }}
               rows={2}
+              autoFocus={activeMode.id === "rpg" && !project.chat.some((m) => m.role === "user")}
               placeholder={activeMode.placeholder}
               className="max-h-40 w-full resize-none bg-transparent px-2.5 py-1.5 text-[13px] leading-relaxed text-zinc-100 outline-none placeholder:text-zinc-600"
             />

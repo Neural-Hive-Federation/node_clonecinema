@@ -1,7 +1,23 @@
-import type { PlanPayload, Project } from "../types";
+import type { ChatMessage, PlanPayload, Project } from "../types";
 import { MODE_LABEL as MODE_LABELS, getMode } from "../modes/registry";
 
 export const uid = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+
+/**
+ * Bienvenida limpia del Director RPG. No llama a la API ni simula mensajes del usuario.
+ * El seed de «Clon viral» (Radar Social) nunca se usa en este modo.
+ */
+export const RPG_WELCOME_TEXT =
+  "Soy el Director de tu campaña RPG. Cuéntame el género, el mundo y tu personaje. Abriré el episodio 1 con HUD, tres escenas y tres decisiones reales.";
+
+export function rpgWelcomeMessage(): ChatMessage {
+  return {
+    id: uid("msg"),
+    role: "assistant",
+    content: RPG_WELCOME_TEXT,
+    timestamp: "Ahora",
+  };
+}
 
 export function totalDuration(project: Project): number {
   return (project.shots || []).reduce((sum, s) => sum + (Number(s.seconds) || 0), 0);
@@ -40,7 +56,7 @@ export function createEmptyProject(mode: Project["mode"] = "clone"): Project {
       bpm: "",
       sfxPalette: [],
     },
-    chat: [],
+    chat: mode === "rpg" ? [rpgWelcomeMessage()] : [],
     createdAt: now,
     updatedAt: now,
   };

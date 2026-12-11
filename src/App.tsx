@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, Film, FolderOpen, MessageSquare, Mic, X } from "lucide-react";
 import type { Project, Mode, ProjectUpdater, StudioTab, TrendingWinner } from "./types";
 import { PRESET_PROJECTS, RADAR_SOCIAL_PRESET } from "./data/presets";
-import { createEmptyProject, uid } from "./lib/project";
+import { createEmptyProject } from "./lib/project";
 import { LeftRail } from "./components/LeftRail";
 import { ChatView } from "./components/ChatView";
 import { StudioView } from "./components/StudioView";
@@ -239,8 +239,9 @@ export default function App() {
   function newProject(mode: Mode = active?.mode || "clone") {
     const project = createEmptyProject(mode);
     project.name = "Proyecto sin título";
-    // Proyecto limpio: sin historial ni estado de campaña del proyecto anterior.
-    project.chat = [];
+    // Proyecto limpio: sin historial, sin título ni estado del proyecto anterior.
+    // RPG arranca con la bienvenida del Director; ningún otro modo hereda el seed de Radar Social.
+    if (mode !== "rpg") project.chat = [];
     delete project.gameState;
     delete project.masterVideoUrl;
     dirtyProjectIdsRef.current.add(project.id);
@@ -249,6 +250,20 @@ export default function App() {
     setView("chat");
     setTab("script");
     setRailOpen(false);
+  }
+
+  /**
+   * Cambio de modo desde el header.
+   * RPG vive aislado: si el proyecto activo es de otro modo (o trae su historial),
+   * el chip RPG abre un proyecto limpio en lugar de reutilizar el proyecto viral.
+   */
+  function changeMode(mode: Mode) {
+    if (!active || mode === active.mode) return;
+    if (mode === "rpg" || active.mode === "rpg") {
+      newProject(mode);
+      return;
+    }
+    updateProject({ ...active, mode });
   }
 
   function deleteProject(id: string) {
@@ -334,7 +349,7 @@ export default function App() {
               key={active.id}
               project={active}
               mode={active.mode}
-              onModeChange={(mode) => updateProject({ ...active, mode })}
+              onModeChange={changeMode}
               onChange={updateProject}
               onOpenStudio={() => {
                 setTab("storyboard");
