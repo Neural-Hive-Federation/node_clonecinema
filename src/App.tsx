@@ -239,7 +239,10 @@ export default function App() {
   function newProject(mode: Mode = active?.mode || "clone") {
     const project = createEmptyProject(mode);
     project.name = "Proyecto sin título";
+    // Proyecto limpio: sin historial ni estado de campaña del proyecto anterior.
     project.chat = [];
+    delete project.gameState;
+    delete project.masterVideoUrl;
     dirtyProjectIdsRef.current.add(project.id);
     setProjects((prev) => [project, ...prev]);
     setActiveId(project.id);

@@ -27,6 +27,21 @@ import { TrendingViralPicker } from "./TrendingViralPicker";
 import { MODES, getMode } from "../modes/registry";
 
 const URL_RE = /(https?:\/\/[^\s]+)/i;
+const RAW_JSON_RE = /^\s*[[{]/;
+
+/**
+ * Nunca se imprime el JSON crudo del Director en la burbuja.
+ * Si la respuesta trae el episodio serializado, se resume en texto legible.
+ */
+function cleanAssistantReply(res: any): string {
+  const plan = res?.episodePlan;
+  const fallback = plan
+    ? `Episodio ${plan?.campaignState?.episodeNumber ?? 1} listo: ${plan?.scenes?.length ?? 0} escenas, ${plan?.choices?.length ?? 0} decisiones y HUD de ${plan?.campaignState?.hudStats?.length ?? 0} estadísticas.`
+    : "El Director no devolvió texto. Revisa el episodio en el estudio.";
+  const text = typeof res?.reply === "string" ? res.reply.trim() : "";
+  if (!text || RAW_JSON_RE.test(text) || text.includes('"episodePlan"')) return fallback;
+  return text;
+}
 
 export function ChatView({
   project,
@@ -219,7 +234,7 @@ export function ChatView({
       } else {
         const isScoutSearch = /(busca|buscar|búscame|encuentra|rastrea|quiero que me busques|video viral)/i.test(text);
         setBusy(isScoutSearch ? "Rastreando tendencias en vivo con el Scout Brain…" : "Pensando el plan…");
-        const res = await chat(history, withUser, mode, sentAttachments);
+        const res = await chat(history, withUser, mode, sentAttachments, withUser.gameState);
         if (res.warning) setWarning(res.warning);
         if ((res as any).action === "scout_search") {
           setShowRadar(true);
@@ -232,7 +247,7 @@ export function ChatView({
             {
               id: uid("msg"),
               role: "assistant",
-              content: res.reply,
+              content: cleanAssistantReply(res),
               timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             },
           ],
@@ -305,6 +320,8 @@ export function ChatView({
           setJustApplied(true);
         }
         onChange(next);
+        // Modo RPG: el episodio nuevo se revisa en RpgStudioView, sin JSON ni plano lineal.
+        if (res.episodePlan) onOpenStudio();
       }
     } catch (err: any) {
       setWarning(err?.message || "No se pudo completar la petición.");

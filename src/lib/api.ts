@@ -68,12 +68,54 @@ function post<T>(url: string, body?: unknown): Promise<T> {
  * Director / análisis
  * ------------------------------------------------------------------ */
 
+export interface ChatTurn {
+  role: string;
+  content: string;
+}
+
+/**
+ * Chat del modo RPG. Va directo a la ruta aislada del modo y devuelve
+ * `{ reply, episodePlan, gameState }`; nunca un `plan` de planos.
+ */
+export function rpgChat(
+  message: string,
+  history: ChatTurn[],
+  project: unknown,
+  gameState?: unknown
+): Promise<ChatResponse> {
+  return post<ChatResponse>("/api/modes/rpg/chat", {
+    mode: "rpg",
+    action: "chat",
+    message,
+    history,
+    project,
+    gameState,
+    previousCampaignState: gameState,
+  });
+}
+
 export async function chat(
-  messages: { role: string; content: string }[],
+  messages: ChatTurn[],
   project: unknown,
   mode: string,
-  attachments: string[]
+  attachments: string[],
+  gameState?: unknown
 ): Promise<ChatResponse> {
+  // El modo RPG tiene su propia ruta: así no pasa por el prompt lineal de clon/anuncio.
+  if (mode === "rpg") {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content || "";
+    return post<ChatResponse>("/api/modes/rpg/chat", {
+      mode: "rpg",
+      action: "chat",
+      message: lastUser,
+      history: messages,
+      project,
+      gameState,
+      previousCampaignState: gameState,
+      attachments,
+    });
+  }
+
   try {
     return await post<ChatResponse>("/api/ai/chat", { messages, project, mode, attachments, action: "chat" });
   } catch {

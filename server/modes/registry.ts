@@ -26,7 +26,8 @@ export function isMode(value: unknown): value is Mode {
 
 /** Modo pedido por el cliente. Desconocido o ausente = clon viral. */
 export function modeFromRequest(req: Request): Mode {
-  const raw = (req.body || {}).mode ?? req.query?.mode;
+  const body: any = req.body || {};
+  const raw = body.mode ?? req.query?.mode ?? body?.project?.mode;
   return isMode(raw) ? raw : "clone";
 }
 

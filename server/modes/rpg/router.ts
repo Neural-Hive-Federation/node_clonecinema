@@ -68,6 +68,28 @@ function asGameState(value: any): RpgGameState | null {
   return value as RpgGameState;
 }
 
+const JSON_REPLY_RE = /^\s*[[{]/;
+
+/**
+ * El chat del RPG nunca debe mostrar JSON crudo en la burbuja.
+ * Si el modelo devolvió el objeto serializado, se resume el episodio en texto.
+ */
+function cleanReply(reply: unknown, plan: RpgEpisodePlan): string {
+  const text = typeof reply === "string" ? reply.trim() : "";
+  if (text && !JSON_REPLY_RE.test(text) && !text.includes('"episodePlan"')) return text;
+  return `Episodio ${plan.campaignState.episodeNumber} listo: ${plan.scenes.length} escenas, ${plan.choices.length} decisiones y HUD de ${plan.campaignState.hudStats.length} estadísticas.`;
+}
+
+/** El cliente puede mandar `messages`, `history` o solo `message`. */
+function bodyMessages(body: any): any[] {
+  if (Array.isArray(body?.messages)) return body.messages;
+  if (Array.isArray(body?.history)) return body.history;
+  if (typeof body?.message === "string" && body.message.trim()) {
+    return [{ role: "user", content: body.message }];
+  }
+  return [];
+}
+
 /**
  * Construye el episodio. Usa Gemini si hay clave; si no, el motor local.
  * Nunca devuelve `plan`: ese campo dispararía applyPlan() en el cliente y
@@ -81,7 +103,9 @@ async function buildEpisode(body: any): Promise<{
 }> {
   const project: Project | null = body?.project || null;
   const previousCampaignState: RpgCampaignState | null =
-    asGameState(body?.previousCampaignState) || asGameState(project?.gameState);
+    asGameState(body?.previousCampaignState) ||
+    asGameState(body?.gameState) ||
+    asGameState(project?.gameState);
   const selectedChoice: RpgChoiceOption | null = body?.selectedChoice || null;
   const episodeSeed: string | undefined = body?.episodeSeed || undefined;
   const brief: string = body?.brief || project?.brief || "";
@@ -100,7 +124,10 @@ async function buildEpisode(body: any): Promise<{
   if (!ai) {
     return {
       source: "local",
-      reply: `Episodio ${localFallback.campaignState.episodeNumber} generado con el motor local: ${localFallback.scenes.length} escenas, ${localFallback.choices.length} decisiones y HUD de ${localFallback.campaignState.hudStats.length} estadísticas. Configura GEMINI_API_KEY para que el Director escriba a medida.`,
+      reply: cleanReply(
+        `Episodio ${localFallback.campaignState.episodeNumber} generado con el motor local: ${localFallback.scenes.length} escenas, ${localFallback.choices.length} decisiones y HUD de ${localFallback.campaignState.hudStats.length} estadísticas. Configura GEMINI_API_KEY para que el Director escriba a medida.`,
+        localFallback
+      ),
       episodePlan: localFallback,
       warning:
         "Modo local activo: no hay GEMINI_API_KEY configurada. El episodio usa el motor Kitsune-RPG de plantillas.",
@@ -108,7 +135,7 @@ async function buildEpisode(body: any): Promise<{
   }
 
   try {
-    const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
+    const messages: any[] = bodyMessages(body);
     const history = messages.map((m: any) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: String(m.content || "") }],
@@ -156,16 +183,17 @@ async function buildEpisode(body: any): Promise<{
 
     return {
       source: "gemini",
-      reply:
-        parsed.reply ||
-        `Episodio ${episodePlan.campaignState.episodeNumber} listo: ${episodePlan.scenes.length} escenas y 3 decisiones.`,
+      reply: cleanReply(parsed.reply, episodePlan),
       episodePlan,
     };
   } catch (err: any) {
     console.error("rpg episode error:", err?.message);
     return {
       source: "local",
-      reply: `La IA no respondió (${err?.message || "error desconocido"}). Episodio generado con el motor local.`,
+      reply: cleanReply(
+        `La IA no respondió (${err?.message || "error desconocido"}). Episodio generado con el motor local.`,
+        localFallback
+      ),
       episodePlan: localFallback,
       warning: "El Director RPG con IA falló. Se usó el motor Kitsune-RPG de plantillas.",
     };
