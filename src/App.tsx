@@ -200,7 +200,30 @@ export default function App() {
           .then((r) => r.json())
           .then((res) => {
             if (res?.skippedStale && res?.project) {
-              setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)));
+              // El servidor descartó el guardado por ser más viejo. No pisar las
+              // imágenes que el usuario acaba de generar o subir en local.
+              setProjects((prev) =>
+                prev.map((p) => {
+                  if (p.id !== res.project.id) return p;
+                  const remote = res.project as Project;
+                  const localGame = (p.gameState || {}) as any;
+                  const remoteGame = (remote.gameState || {}) as any;
+                  if (!p.gameState || !remote.gameState) return remote;
+                  const mergeMap = (localMap: any, remoteMap: any) => ({ ...(remoteMap || {}), ...(localMap || {}) });
+                  return {
+                    ...remote,
+                    gameState: {
+                      ...remoteGame,
+                      assetUrls: {
+                        characters: mergeMap(localGame.assetUrls?.characters, remoteGame.assetUrls?.characters),
+                        sets: mergeMap(localGame.assetUrls?.sets, remoteGame.assetUrls?.sets),
+                        props: mergeMap(localGame.assetUrls?.props, remoteGame.assetUrls?.props),
+                      },
+                      sceneFrames: mergeMap(localGame.sceneFrames, remoteGame.sceneFrames),
+                    },
+                  } as Project;
+                })
+              );
             }
           })
           .catch(() => { });

@@ -58,6 +58,13 @@ interface NodeState {
   loading: boolean;
 }
 
+interface ActivityEntry {
+  id: string;
+  time: string;
+  tone: "info" | "ok" | "error";
+  text: string;
+}
+
 interface RenderJobView {
   jobId: string;
   status: "queued" | "running" | "completed" | "failed";
@@ -85,6 +92,44 @@ const ACT_LABEL: Record<string, string> = {
 };
 
 const ACT_ORDER: RpgSceneNode["act"][] = ["hook", "confrontation", "decision_climax"];
+
+/**
+ * Motor real de imagen del modo RPG: `api/generate/image.ts` empuja el kernel
+ * `wilycol/clonecinema-flux-image` a la cola de Kaggle, y ese kernel corre
+ * `playgroundai/playground-v2.5-1024px-aesthetic`. No usa túnel: es cola `ai_jobs`.
+ */
+const RPG_IMAGE_MODEL = "Playground v2.5";
+const RPG_IMAGE_ENGINE_MODE = "creative_general";
+
+/** Id corto y legible de un job de Kaggle. */
+function shortJobId(jobId?: string | null): string {
+  if (!jobId) return "—";
+  return jobId.replace(/-/g, "").slice(0, 8);
+}
+
+/** Mensaje exacto de un error, con el código HTTP y el código del servidor. */
+function errorDetail(err: any): string {
+  const tags: string[] = [];
+  if (err?.status) tags.push(`HTTP ${err.status}`);
+  if (err?.code) tags.push(`código ${err.code}`);
+  if (err?.name && err.name !== "Error") tags.push(err.name);
+  const message =
+    (typeof err === "string" && err) ||
+    err?.message ||
+    (err ? String(err) : "") ||
+    "Error desconocido (sin mensaje).";
+  return tags.length ? `${message} [${tags.join(" · ")}]` : message;
+}
+
+/** Traduce el estado del polling a texto visible en la tarjeta. */
+function statusText(status: string, shortId: string): string {
+  const value = (status || "").toLowerCase();
+  if (/queue|pending|expected|col/.test(value)) return `En cola de GPU (job ${shortId})...`;
+  if (/run|process|generat|start/.test(value)) return `Generando en ${RPG_IMAGE_MODEL}...`;
+  if (/upload|sav|r2|store|fetch/.test(value)) return "Guardando en R2...";
+  if (/done|complete|success|ready/.test(value)) return "Guardando en R2...";
+  return value ? `Estado: ${status}` : "Esperando estado de Kaggle...";
+}
 
 /* ------------------------------------------------------------------ *
  * Vista principal
@@ -117,6 +162,48 @@ export function RpgStudioView({
   const [draggingAsset, setDraggingAsset] = useState<string | null>(null);
   const [issues, setIssues] = useState<RpgAuditIssue[] | null>(null);
   const [autoAudit, setAutoAudit] = useState(false);
+
+  // Telemetría: error y fase por activo/frame, más el registro de actividad.
+  const [assetErrors, setAssetErrors] = useState<Record<string, string>>({});
+  const [assetPhase, setAssetPhase] = useState<Record<string, string>>({});
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [activityOpen, setActivityOpen] = useState(false);
+
+  const pushActivity = useCallback((tone: ActivityEntry["tone"], text: string) => {
+    const entry: ActivityEntry = {
+      id: uid("log"),
+      time: new Date().toLocaleTimeString([], { hour12: false }),
+      tone,
+      text,
+    };
+    setActivity((prev) => [...prev.slice(-249), entry]);
+  }, []);
+
+  const setAssetError = useCallback((key: string, message: string) => {
+    setAssetErrors((prev) => ({ ...prev, [key]: message }));
+  }, []);
+
+  const clearAssetError = useCallback((key: string) => {
+    setAssetErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const setPhase = useCallback((key: string, text: string) => {
+    setAssetPhase((prev) => ({ ...prev, [key]: text }));
+  }, []);
+
+  const clearPhase = useCallback((key: string) => {
+    setAssetPhase((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
 
   /* ------------------------- Nodos GPU ------------------------- */
 
@@ -279,31 +366,69 @@ export function RpgStudioView({
     return planAspect === "16:9" ? "16:9" : "9:16";
   };
 
-  async function runAssetGeneration(kind: RpgAssetKind, id: string, prompt: string) {
+  /**
+   * Genera un activo con telemetría completa. Devuelve `true` solo si la URL
+   * quedó guardada en `gameState.assetUrls`. Nunca falla en silencio.
+   */
+  async function runAssetGeneration(kind: RpgAssetKind, id: string, prompt: string): Promise<boolean> {
+    const key = `${kind}:${id}`;
     if (!prompt.trim()) {
-      setError("Este activo no tiene prompt. Escribe una descripción o usa la imagen propia.");
-      return;
+      const message = "Este activo no tiene prompt. Escribe una descripción o sube tu propia imagen.";
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
+      return false;
     }
-    setBusyAsset(`${kind}:${id}`);
+
+    const aspect = aspectFor(kind);
+    const startedAt = Date.now();
+    let shortJob = "—";
+
     setError(null);
+    clearAssetError(key);
+    setBusyAsset(key);
+    setPhase(key, "Despachando a Kaggle...");
+    pushActivity("info", `POST /api/generate/image · ${key} · ${aspect} · ${RPG_IMAGE_ENGINE_MODE}`);
+
     try {
       const url = await generateImage(
         prompt,
-        aspectFor(kind),
+        aspect,
         undefined,
         undefined,
         undefined,
-        undefined,
+        (status) => {
+          setPhase(key, statusText(status, shortJob));
+          pushActivity("info", `${key} · sondéo job ${shortJob}: ${status || "sin estado"}`);
+        },
         undefined,
         false,
         "rpg",
-        "creative_general"
+        RPG_IMAGE_ENGINE_MODE,
+        (jobId) => {
+          shortJob = shortJobId(jobId);
+          pushActivity("info", `${key} · job Kaggle ${jobId}`);
+        }
       );
+
+      if (!url || typeof url !== "string") {
+        throw new Error("El job terminó sin devolver `imageUrl` ni `output_url`.");
+      }
+
+      setPhase(key, "Guardando en R2...");
       saveAssetUrl(kind, id, url);
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      pushActivity("ok", `${key} · guardado en gameState.assetUrls (${seconds}s)`);
+      return true;
     } catch (err: any) {
-      setError(err?.message || "No se pudo generar la imagen del activo.");
+      const message = errorDetail(err);
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
+      return false;
     } finally {
       setBusyAsset(null);
+      clearPhase(key);
     }
   }
 
@@ -337,45 +462,48 @@ export function RpgStudioView({
         prompt: rpgAssetPrompt("props", item, episode.campaignState.globalVisualStyle),
       })),
     ];
+    if (jobs.length === 0) {
+      const message = "La Biblia Visual no tiene activos que generar.";
+      setError(message);
+      pushActivity("error", message);
+      return;
+    }
+
     setError(null);
     setAssetProgress({ done: 0, total: jobs.length });
+    pushActivity("info", `Lote Biblia Visual: ${jobs.length} activo(s)`);
+    let failures = 0;
     try {
       for (let index = 0; index < jobs.length; index += 1) {
         const item = jobs[index];
-        setBusyAsset(`${item.kind}:${item.id}`);
-        try {
-          const url = await generateImage(
-            item.prompt,
-            aspectFor(item.kind),
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            false,
-            "rpg",
-            "creative_general"
-          );
-          saveAssetUrl(item.kind, item.id, url);
-        } catch (err: any) {
-          setError(`${item.id}: ${err?.message || "falló la generación"}`);
-        }
+        const ok = await runAssetGeneration(item.kind, item.id, item.prompt);
+        if (!ok) failures += 1;
         setAssetProgress({ done: index + 1, total: jobs.length });
       }
     } finally {
-      setBusyAsset(null);
       setAssetProgress(null);
     }
+    pushActivity(
+      failures ? "error" : "ok",
+      `Lote Biblia Visual terminado: ${jobs.length - failures}/${jobs.length} con imagen.`
+    );
   }
 
   async function uploadAsset(kind: RpgAssetKind, id: string, file: File) {
-    setBusyAsset(`${kind}:${id}`);
+    const key = `${kind}:${id}`;
+    setBusyAsset(key);
+    clearAssetError(key);
     setError(null);
+    pushActivity("info", `${key} · subiendo imagen propia (${Math.round(file.size / 1024)} KB)`);
     try {
       const url = await uploadImageFile(file);
       saveAssetUrl(kind, id, url);
+      pushActivity("ok", `${key} · imagen propia guardada`);
     } catch (err: any) {
-      setError(err?.message || "No se pudo subir la imagen.");
+      const message = errorDetail(err);
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
     } finally {
       setBusyAsset(null);
     }
@@ -383,42 +511,89 @@ export function RpgStudioView({
 
   async function generateSceneFrame(scene: RpgSceneNode) {
     if (!episode) return;
+    const key = `frame:${scene.sceneNum}`;
+    const prompt = (scene.initialImagePrompt || "").trim();
+    if (!prompt) {
+      const message = "Esta escena no tiene prompt visual. Escríbelo antes de generar el frame.";
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
+      return;
+    }
+
     const characterId = scene.speakingCharacterId || scene.characterIds[0];
     const references = {
       character: characterId ? gameState?.assetUrls?.characters?.[characterId] : undefined,
       location: gameState?.assetUrls?.sets?.[scene.setId],
       prop: scene.propIds[0] ? gameState?.assetUrls?.props?.[scene.propIds[0]] : undefined,
     };
-    setBusyAsset(`frame:${scene.sceneNum}`);
+    const refCount = Object.values(references).filter(Boolean).length;
+    const startedAt = Date.now();
+    let shortJob = "—";
+
+    setBusyAsset(key);
+    clearAssetError(key);
     setError(null);
+    setPhase(key, "Despachando a Kaggle...");
+    pushActivity(
+      "info",
+      `POST /api/generate/image · ${key} · ${episode.seoSocial.aspectRatio} · ${refCount} referencia(s)`
+    );
+
     try {
       const url = await generateImage(
-        scene.initialImagePrompt || `Cinematic frame of the scene ${scene.sceneNum}`,
+        prompt,
         episode.seoSocial.aspectRatio,
         references,
         undefined,
         undefined,
-        undefined,
+        (status) => {
+          setPhase(key, statusText(status, shortJob));
+          pushActivity("info", `${key} · sondéo job ${shortJob}: ${status || "sin estado"}`);
+        },
         undefined,
         false,
         "rpg",
-        "creative_general"
+        RPG_IMAGE_ENGINE_MODE,
+        (jobId) => {
+          shortJob = shortJobId(jobId);
+          pushActivity("info", `${key} · job Kaggle ${jobId}`);
+        }
       );
+
+      if (!url || typeof url !== "string") {
+        throw new Error("El job terminó sin devolver `imageUrl` ni `output_url`.");
+      }
+
+      setPhase(key, "Guardando en R2...");
       saveSceneFrame(scene.sceneNum, url);
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      pushActivity("ok", `${key} · guardado en gameState.sceneFrames (${seconds}s)`);
     } catch (err: any) {
-      setError(err?.message || "No se pudo generar el frame de la escena.");
+      const message = errorDetail(err);
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
     } finally {
       setBusyAsset(null);
+      clearPhase(key);
     }
   }
 
   async function uploadSceneFrame(sceneNum: number, file: File) {
-    setBusyAsset(`frame:${sceneNum}`);
+    const key = `frame:${sceneNum}`;
+    setBusyAsset(key);
+    clearAssetError(key);
     setError(null);
+    pushActivity("info", `${key} · subiendo frame propio (${Math.round(file.size / 1024)} KB)`);
     try {
       saveSceneFrame(sceneNum, await uploadImageFile(file));
+      pushActivity("ok", `${key} · frame propio guardado`);
     } catch (err: any) {
-      setError(err?.message || "No se pudo subir el frame.");
+      const message = errorDetail(err);
+      setAssetError(key, message);
+      setError(`${key}: ${message}`);
+      pushActivity("error", `${key} · ${message}`);
     } finally {
       setBusyAsset(null);
     }
@@ -611,6 +786,16 @@ export function RpgStudioView({
 
   const masterVideoUrl = job?.masterVideoUrl || gameState?.masterVideoUrl || null;
   const aspect = episode?.seoSocial?.aspectRatio || (project.format as "9:16" | "16:9" | "1:1") || "9:16";
+  // Imágenes en vuelo del cliente: activo/frame suelto, lote de la Biblia Visual
+  // o fase de activos del render maestro.
+  const imageQueue = assetProgress
+    ? Math.max(assetProgress.total - assetProgress.done, 1)
+    : busyAsset
+      ? 1
+      : job && (job.status === "running" || job.status === "queued") && job.phase === "assets"
+        ? 1
+        : 0;
+  const failedCount = Object.keys(assetErrors).length;
   const auditErrors = (issues || []).filter((i) => i.severity === "error").length;
   const auditWarnings = (issues || []).filter((i) => i.severity === "warning").length;
 
@@ -655,6 +840,11 @@ export function RpgStudioView({
               online={nodes.sadtalker}
               loading={nodes.loading}
               onRefresh={refreshNodes}
+            />
+            <ImageEnginePill
+              model={RPG_IMAGE_MODEL}
+              engineMode={RPG_IMAGE_ENGINE_MODE}
+              queue={imageQueue}
             />
             <button
               onClick={shutdownNodes}
@@ -709,12 +899,90 @@ export function RpgStudioView({
         </div>
       </header>
 
+      {/* Consola de actividad: audita sin abrir DevTools. */}
+      <div className="pointer-events-none fixed bottom-3 right-3 z-40 flex w-[min(92vw,430px)] flex-col items-end gap-2">
+        {activityOpen && (
+          <div className="pointer-events-auto w-full overflow-hidden rounded-xl border border-zinc-700 bg-ink-950/95 shadow-2xl backdrop-blur">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
+              <span className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-200">
+                <Activity size={11} className="text-sky-300" /> Registro de actividad
+                <span className="rounded bg-zinc-800 px-1 text-[9.5px] font-semibold text-zinc-400">
+                  {activity.length}
+                </span>
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setActivity([])}
+                  title="Vaciar registro"
+                  className="rounded border border-zinc-700 p-1 text-zinc-400 transition hover:text-white"
+                >
+                  <Trash2 size={10} />
+                </button>
+                <button
+                  onClick={() => setActivityOpen(false)}
+                  title="Minimizar registro"
+                  className="rounded border border-zinc-700 p-1 text-zinc-400 transition hover:text-white"
+                >
+                  <ArrowDown size={10} />
+                </button>
+              </div>
+            </div>
+            <div className="max-h-56 overflow-y-auto px-2.5 py-2 font-mono text-[10px] leading-relaxed">
+              {activity.length === 0 ? (
+                <p className="text-zinc-600">Sin eventos todavía.</p>
+              ) : (
+                activity
+                  .slice()
+                  .reverse()
+                  .map((entry) => (
+                    <div key={entry.id} className="flex gap-1.5">
+                      <span className="shrink-0 text-zinc-600">{entry.time}</span>
+                      <span
+                        className={
+                          entry.tone === "error"
+                            ? "break-words text-red-400"
+                            : entry.tone === "ok"
+                              ? "break-words text-emerald-400"
+                              : "break-words text-zinc-300"
+                        }
+                      >
+                        {entry.text}
+                      </span>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        )}
+        <button
+          onClick={() => setActivityOpen((open) => !open)}
+          className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/95 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 shadow-lg transition hover:border-sky-400/60"
+        >
+          <Activity size={11} className="text-sky-300" /> Registro de actividad
+          {failedCount > 0 && (
+            <span className="rounded bg-red-500/20 px-1 text-[9.5px] font-bold text-red-300">
+              {failedCount}
+            </span>
+          )}
+          {activityOpen ? <ArrowDown size={10} /> : <ArrowUp size={10} />}
+        </button>
+      </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6 py-4 pb-28 sm:pb-8">
         <div className="mx-auto max-w-6xl space-y-5">
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2.5 text-[11.5px] text-amber-300">
+            <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-[11.5px] text-red-300">
               <TriangleAlert size={13} className="mt-0.5 shrink-0" />
-              <span>{error}</span>
+              <span className="min-w-0 flex-1 break-words">
+                {error}
+                {failedCount > 0 ? ` · ${failedCount} tarjeta(s) con error` : ""}
+              </span>
+              <button
+                onClick={() => setActivityOpen(true)}
+                className="shrink-0 rounded border border-red-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-red-200 transition hover:bg-red-500/15"
+              >
+                Ver registro
+              </button>
             </div>
           )}
 
@@ -857,6 +1125,9 @@ export function RpgStudioView({
                       }
                       onUpload={(file) => void uploadAsset("characters", character.id, file)}
                       onGenerate={() => generateAsset("characters", character.id)}
+                      onRetry={() => generateAsset("characters", character.id)}
+                      phase={assetPhase[`characters:${character.id}`]}
+                      errorMessage={assetErrors[`characters:${character.id}`]}
                     />
                   ))}
                   {episode.assetsManifest.sets.map((set) => (
@@ -871,6 +1142,9 @@ export function RpgStudioView({
                       onDragState={(active) => setDraggingAsset(active ? `sets:${set.id}` : null)}
                       onUpload={(file) => void uploadAsset("sets", set.id, file)}
                       onGenerate={() => generateAsset("sets", set.id)}
+                      onRetry={() => generateAsset("sets", set.id)}
+                      phase={assetPhase[`sets:${set.id}`]}
+                      errorMessage={assetErrors[`sets:${set.id}`]}
                     />
                   ))}
                   {episode.assetsManifest.props.map((prop) => (
@@ -885,6 +1159,9 @@ export function RpgStudioView({
                       onDragState={(active) => setDraggingAsset(active ? `props:${prop.id}` : null)}
                       onUpload={(file) => void uploadAsset("props", prop.id, file)}
                       onGenerate={() => generateAsset("props", prop.id)}
+                      onRetry={() => generateAsset("props", prop.id)}
+                      phase={assetPhase[`props:${prop.id}`]}
+                      errorMessage={assetErrors[`props:${prop.id}`]}
                     />
                   ))}
                 </div>
@@ -995,6 +1272,9 @@ export function RpgStudioView({
                               onMove={(direction) => moveScene(scene.sceneNum, direction)}
                               onGenerateFrame={() => void generateSceneFrame(scene)}
                               onUploadFrame={(file) => void uploadSceneFrame(scene.sceneNum, file)}
+                              frameError={assetErrors[`frame:${scene.sceneNum}`]}
+                              framePhase={assetPhase[`frame:${scene.sceneNum}`]}
+                              onRetryFrame={() => void generateSceneFrame(scene)}
                             />
                           ))}
                         </div>
@@ -1220,6 +1500,32 @@ function SectionTitle({ icon, title }: { icon: React.ReactNode; title: string })
   );
 }
 
+function ImageEnginePill({
+  model,
+  engineMode,
+  queue,
+}: {
+  model: string;
+  engineMode: string;
+  queue: number;
+}) {
+  const working = queue > 0;
+  const tone = working
+    ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+    : "border-sky-500/25 bg-sky-500/10 text-sky-300";
+  const state = working ? `Generando (${queue} en cola)...` : "Listo · Cola Kaggle";
+  return (
+    <div
+      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${tone}`}
+      title={`Motor de imágenes del Estudio RPG: ${model} (engine ${engineMode}). Cola AI_JOBS de Kaggle, sin túnel.`}
+    >
+      {working ? <Spinner size={10} /> : <Wand2 size={11} />}
+      <span>Imagen: {model}</span>
+      <span className="text-[10px] font-normal opacity-80">{state}</span>
+    </div>
+  );
+}
+
 function NodePill({
   label,
   online,
@@ -1256,10 +1562,13 @@ function AssetCard({
   body,
   tags,
   busy,
+  phase,
+  errorMessage,
   dragging,
   onDragState,
   onUpload,
   onGenerate,
+  onRetry,
 }: {
   image?: string;
   title: string;
@@ -1267,10 +1576,13 @@ function AssetCard({
   body: string;
   tags?: string[];
   busy: boolean;
+  phase?: string;
+  errorMessage?: string;
   dragging: boolean;
   onDragState: (active: boolean) => void;
   onUpload: (file: File) => void;
   onGenerate: () => void;
+  onRetry?: () => void;
 }) {
   const inputId = `rpg-asset-${subtitle}-${title}`.replace(/[^a-zA-Z0-9-]/g, "-");
   return (
@@ -1313,8 +1625,11 @@ function AssetCard({
           </div>
         )}
         {busy && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/80 px-2 text-center backdrop-blur-xs">
             <Spinner size={16} />
+            <span className="text-[10px] font-semibold leading-snug text-zinc-100">
+              {phase || "En vuelo..."}
+            </span>
           </div>
         )}
       </div>
@@ -1333,6 +1648,20 @@ function AssetCard({
                 {tag}
               </span>
             ))}
+          </div>
+        )}
+        {errorMessage && (
+          <div className="mt-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1.5">
+            <p className="break-words text-[10.5px] leading-relaxed text-red-300">{errorMessage}</p>
+            {onRetry && (
+              <button
+                onClick={onRetry}
+                disabled={busy}
+                className="mt-1.5 inline-flex items-center gap-1 rounded border border-red-400/50 bg-red-500/15 px-2 py-1 text-[10px] font-bold text-red-200 transition hover:bg-red-500/25 disabled:opacity-40"
+              >
+                <RefreshCw size={9} /> Reintentar
+              </button>
+            )}
           </div>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1377,10 +1706,16 @@ function SceneCard({
   onMove,
   onGenerateFrame,
   onUploadFrame,
+  frameError,
+  framePhase,
+  onRetryFrame,
 }: {
   scene: RpgSceneNode;
   frameUrl?: string;
   busyAsset: string | null;
+  frameError?: string;
+  framePhase?: string;
+  onRetryFrame?: () => void;
   onUpdate: (changes: Partial<RpgSceneNode>) => void;
   onUpdateAudio: (changes: Partial<RpgSceneAudio>) => void;
   onRemove: () => void;
@@ -1561,6 +1896,31 @@ function SceneCard({
           />
         </label>
       </div>
+
+      {(frameError || (busyFrame && framePhase)) && (
+        <div
+          className={`mt-2 rounded-lg border px-2 py-1.5 ${
+            frameError ? "border-red-500/40 bg-red-500/10" : "border-zinc-800 bg-zinc-900/60"
+          }`}
+        >
+          {frameError ? (
+            <>
+              <p className="break-words text-[10.5px] leading-relaxed text-red-300">Frame: {frameError}</p>
+              {onRetryFrame && (
+                <button
+                  onClick={onRetryFrame}
+                  disabled={busyFrame}
+                  className="mt-1.5 inline-flex items-center gap-1 rounded border border-red-400/50 bg-red-500/15 px-2 py-1 text-[10px] font-bold text-red-200 transition hover:bg-red-500/25 disabled:opacity-40"
+                >
+                  <RefreshCw size={9} /> Reintentar
+                </button>
+              )}
+            </>
+          ) : (
+            <p className="text-[10.5px] text-zinc-400">{framePhase}</p>
+          )}
+        </div>
+      )}
 
       <div className="mt-2 flex items-center gap-2">
         <div
