@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
+  ChevronDown,
   Clapperboard,
   Download,
   Film,
@@ -43,7 +44,7 @@ import {
   type RpgAssetSuggestion,
   type RpgAuditIssue,
 } from "./audit";
-import { cancelVideoJob, generateImage } from "../../lib/api";
+import { cancelVideoJob, generateImage, generateImageBatch } from "../../lib/api";
 import { uploadImageFile } from "../../lib/imageUpload";
 import { uid } from "../../lib/project";
 import { Spinner } from "../../components/ui";
@@ -63,6 +64,19 @@ interface ActivityEntry {
   time: string;
   tone: "info" | "ok" | "error";
   text: string;
+}
+
+/** Un ítem elegible del lote único: activo de la Biblia Visual o frame de escena. */
+interface BulkCandidate {
+  key: string;
+  kind: RpgAssetKind | "frames";
+  id: string;
+  sceneNum?: number;
+  group: string;
+  label: string;
+  prompt: string;
+  references?: { character?: string; location?: string; prop?: string };
+  hasImage: boolean;
 }
 
 interface RenderJobView {
@@ -159,6 +173,11 @@ export function RpgStudioView({
   // Control quirúrgico: activos, frames, auditoría y arrastre.
   const [busyAsset, setBusyAsset] = useState<string | null>(null);
   const [assetProgress, setAssetProgress] = useState<{ done: number; total: number } | null>(null);
+  // Lote único: selección del desplegable, claves en vuelo y estado del despacho.
+  const [bulkSelection, setBulkSelection] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState<string[]>([]);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkRunning, setBulkRunning] = useState(false);
   const [draggingAsset, setDraggingAsset] = useState<string | null>(null);
   const [issues, setIssues] = useState<RpgAuditIssue[] | null>(null);
   const [autoAudit, setAutoAudit] = useState(false);
@@ -524,6 +543,210 @@ export function RpgStudioView({
     );
   }
 
+  /* ------------------------- Lote único (1 sesión de Kaggle) ------------------------- */
+
+  const bulkCandidates = useMemo<BulkCandidate[]>(() => {
+    if (!episode) return [];
+    const style = episode.campaignState.globalVisualStyle;
+    const urls = gameState?.assetUrls;
+    const frames = gameState?.sceneFrames || {};
+    const list: BulkCandidate[] = [];
+    for (const item of episode.assetsManifest.characters) {
+      list.push({
+        key: `characters:${item.id}`,
+        kind: "characters",
+        id: item.id,
+        group: "Personajes",
+        label: item.name,
+        prompt: rpgAssetPrompt("characters", item, style),
+        hasImage: Boolean(urls?.characters?.[item.id]),
+      });
+    }
+    for (const item of episode.assetsManifest.sets) {
+      list.push({
+        key: `sets:${item.id}`,
+        kind: "sets",
+        id: item.id,
+        group: "Sets / Locaciones",
+        label: item.name,
+        prompt: rpgAssetPrompt("sets", item, style),
+        hasImage: Boolean(urls?.sets?.[item.id]),
+      });
+    }
+    for (const item of episode.assetsManifest.props) {
+      list.push({
+        key: `props:${item.id}`,
+        kind: "props",
+        id: item.id,
+        group: "Props / Objetos",
+        label: item.name,
+        prompt: rpgAssetPrompt("props", item, style),
+        hasImage: Boolean(urls?.props?.[item.id]),
+      });
+    }
+    for (const scene of episode.scenes) {
+      const prompt = (scene.initialImagePrompt || "").trim();
+      if (!prompt) continue;
+      const characterId = scene.speakingCharacterId || scene.characterIds[0];
+      list.push({
+        key: `frame:${scene.sceneNum}`,
+        kind: "frames",
+        id: String(scene.sceneNum),
+        sceneNum: scene.sceneNum,
+        group: "Frames iniciales de escena",
+        label: `Escena ${scene.sceneNum}`,
+        prompt,
+        hasImage: Boolean(frames[String(scene.sceneNum)]),
+        references: {
+          character: characterId ? urls?.characters?.[characterId] : undefined,
+          location: scene.setId ? urls?.sets?.[scene.setId] : undefined,
+          prop: scene.propIds[0] ? urls?.props?.[scene.propIds[0]] : undefined,
+        },
+      });
+    }
+    return list;
+  }, [episode, gameState]);
+
+  const bulkGroups = useMemo(() => {
+    const order = ["Personajes", "Sets / Locaciones", "Props / Objetos", "Frames iniciales de escena"];
+    return order
+      .map((name) => ({ name, items: bulkCandidates.filter((item) => item.group === name) }))
+      .filter((group) => group.items.length > 0);
+  }, [bulkCandidates]);
+
+  const bulkCount = bulkCandidates.filter((item) => bulkSelection.includes(item.key)).length;
+
+  const toggleBulkItem = (key: string) =>
+    setBulkSelection((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
+
+  const selectAllEmptyBulk = () =>
+    setBulkSelection(
+      bulkCandidates
+        .filter((item) => !item.hasImage)
+        .slice(0, 12)
+        .map((item) => item.key)
+    );
+
+  /**
+   * Envía toda la selección en UNA sola petición: Kaggle arranca la GPU una vez,
+   * carga Playground v2.5 una vez y procesa las imágenes en serie.
+   */
+  async function generateSelectedBatch() {
+    if (!episode || bulkRunning) return;
+    const selected = bulkCandidates.filter((item) => bulkSelection.includes(item.key));
+    if (selected.length === 0) {
+      const message = "Elige al menos un activo o frame para el lote.";
+      setError(message);
+      pushActivity("error", message);
+      return;
+    }
+
+    const capped = selected.slice(0, 12);
+    const aspect = episode.seoSocial?.aspectRatio || project.format || "9:16";
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    let shortJob = "—";
+
+    setError(null);
+    setBulkOpen(false);
+    setBulkRunning(true);
+    setBulkBusy(capped.map((item) => item.key));
+
+    for (const item of capped) {
+      clearAssetError(item.key);
+      assetAborts.current[item.key] = controller;
+      setPhase(item.key, "En cola del lote...");
+    }
+
+    pushActivity(
+      "info",
+      `POST /api/generate/image · lote de ${capped.length} imagen(es) · ${aspect} · ${RPG_IMAGE_ENGINE_MODE} · 1 sola sesión de Kaggle`
+    );
+
+    try {
+      const urls = await generateImageBatch(
+        capped.map((item) => ({
+          shotId: item.key,
+          prompt: item.prompt,
+          references: item.references,
+          strength: item.kind === "frames" ? 0.55 : undefined,
+        })),
+        aspect,
+        controller.signal,
+        (status) => {
+          for (const item of capped) setPhase(item.key, statusText(status, shortJob));
+          pushActivity("info", `Lote · job ${shortJob}: ${status || "sin estado"}`);
+        },
+        "rpg",
+        RPG_IMAGE_ENGINE_MODE,
+        (jobId) => {
+          shortJob = shortJobId(jobId);
+          for (const item of capped) assetJobIds.current[item.key] = jobId;
+          pushActivity("info", `Lote · job Kaggle ${jobId} (${capped.length} imágenes, 1 sesión)`);
+        }
+      );
+
+      let saved = 0;
+      capped.forEach((item, index) => {
+        const url = urls[index];
+        if (!url || typeof url !== "string") {
+          setAssetError(item.key, "El lote terminó sin URL para este ítem.");
+          return;
+        }
+        setPhase(item.key, "Guardando en R2...");
+        if (item.kind === "frames" && item.sceneNum != null) {
+          saveSceneFrame(item.sceneNum, url);
+        } else {
+          saveAssetUrl(item.kind as RpgAssetKind, item.id, url);
+        }
+        saved += 1;
+      });
+
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      pushActivity(
+        saved === capped.length ? "ok" : "error",
+        `Lote terminado: ${saved}/${capped.length} imágenes en 1 sola sesión (${seconds}s).`
+      );
+      if (saved !== capped.length) {
+        setError(`El lote entregó ${saved}/${capped.length} imágenes. Revisa las tarjetas marcadas.`);
+      }
+    } catch (err: any) {
+      const cancelled = controller.signal.aborted;
+      const message = cancelled ? "Cancelado por el usuario." : errorDetail(err);
+      for (const item of capped) setAssetError(item.key, message);
+      if (!cancelled) setError(`Lote: ${message}`);
+      pushActivity(cancelled ? "info" : "error", `Lote · ${message}`);
+    } finally {
+      for (const item of capped) {
+        delete assetAborts.current[item.key];
+        delete assetJobIds.current[item.key];
+        clearPhase(item.key);
+      }
+      setBulkBusy([]);
+      setBulkRunning(false);
+    }
+  }
+
+  /** Corta el lote completo: aborta el sondeo y pide la cancelación del job. */
+  async function cancelBatch() {
+    const keys = [...bulkBusy];
+    const jobId = keys.map((key) => assetJobIds.current[key]).find(Boolean);
+    const controller = keys.map((key) => assetAborts.current[key]).find(Boolean);
+
+    if (controller && !controller.signal.aborted) controller.abort();
+    for (const key of keys) {
+      delete assetAborts.current[key];
+      delete assetJobIds.current[key];
+      clearPhase(key);
+      setAssetError(key, "Cancelado por el usuario.");
+    }
+    pushActivity("info", `Lote · cancelación pedida${jobId ? ` (job ${shortJobId(jobId)})` : ""}`);
+
+    if (jobId) await cancelVideoJob(jobId).catch(() => null);
+  }
+
   async function uploadAsset(kind: RpgAssetKind, id: string, file: File) {
     const key = `${kind}:${id}`;
     setBusyAsset(key);
@@ -859,7 +1082,9 @@ export function RpgStudioView({
   const aspect = episode?.seoSocial?.aspectRatio || (project.format as "9:16" | "16:9" | "1:1") || "9:16";
   // Imágenes en vuelo del cliente: activo/frame suelto, lote de la Biblia Visual
   // o fase de activos del render maestro.
-  const imageQueue = assetProgress
+  const imageQueue = bulkBusy.length
+    ? bulkBusy.length
+    : assetProgress
     ? Math.max(assetProgress.total - assetProgress.done, 1)
     : busyAsset
       ? 1
@@ -1161,17 +1386,100 @@ export function RpgStudioView({
                       <ShieldCheck size={11} /> Auditar coherencia
                     </button>
                     <button
-                      onClick={() => void generateBible()}
-                      disabled={Boolean(busyAsset) || Boolean(assetProgress)}
+                      onClick={() => setBulkOpen((open) => !open)}
+                      disabled={bulkRunning}
                       className="flex items-center gap-1.5 rounded-lg border border-signal/40 bg-signal/10 px-2.5 py-1.5 text-[11px] font-bold text-signal transition hover:bg-signal/20 disabled:opacity-40"
+                      title="Elige activos y frames y genéralos en una sola sesión de Kaggle"
                     >
-                      {assetProgress ? <Spinner size={11} /> : <Sparkles size={11} />}
-                      {assetProgress
-                        ? `Generando ${assetProgress.done}/${assetProgress.total}`
-                        : "Generar toda la Biblia Visual"}
+                      {bulkRunning ? <Spinner size={11} /> : <Sparkles size={11} />}
+                      {bulkRunning
+                        ? `Lote en vuelo (${bulkBusy.length})`
+                        : "Generar lote"}
+                      <ChevronDown size={11} />
                     </button>
                   </div>
                 </div>
+                {bulkOpen && (
+                  <div className="mt-2 rounded-xl border border-zinc-700 bg-zinc-950/95 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                        Generar lote · 1 sesión de Kaggle
+                      </span>
+                      <button
+                        onClick={selectAllEmptyBulk}
+                        disabled={bulkRunning}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] font-semibold text-zinc-300 transition hover:border-signal/50 hover:text-white disabled:opacity-40"
+                      >
+                        Seleccionar todos los vacíos
+                      </button>
+                    </div>
+                    <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
+                      {bulkGroups.map((group) => (
+                        <div key={group.name}>
+                          <p className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500">
+                            {group.name}
+                          </p>
+                          {group.items.map((item) => (
+                            <label
+                              key={item.key}
+                              className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-900"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={bulkSelection.includes(item.key)}
+                                onChange={() => toggleBulkItem(item.key)}
+                                disabled={bulkRunning}
+                                className="h-3 w-3 accent-signal"
+                              />
+                              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                              <span
+                                className={`shrink-0 text-[9.5px] ${
+                                  item.hasImage ? "text-emerald-400/80" : "text-zinc-600"
+                                }`}
+                              >
+                                {item.hasImage ? "con imagen" : "vacío"}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                      {bulkGroups.length === 0 && (
+                        <p className="text-[10.5px] text-zinc-600">
+                          No hay activos ni frames con prompt visual.
+                        </p>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-[9.5px] leading-relaxed text-zinc-500">
+                      Máximo 12 imágenes por lote. Kaggle arranca la GPU una vez y carga
+                      Playground v2.5 una sola vez.
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => void generateSelectedBatch()}
+                        disabled={bulkCount === 0 || bulkRunning || Boolean(busyAsset)}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-signal px-3 py-1.5 text-[11px] font-bold text-black transition hover:bg-lime-300 disabled:opacity-40"
+                      >
+                        {bulkRunning ? <Spinner size={11} /> : <Sparkles size={11} />}
+                        {`Generar ${Math.min(bulkCount, 12)} imágenes en 1 lote`}
+                      </button>
+                      {bulkRunning && (
+                        <button
+                          onClick={() => void cancelBatch()}
+                          className="rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-bold text-red-200 transition hover:bg-red-500/20"
+                          title="Cortar el sondeo y cancelar el job en Kaggle"
+                        >
+                          Cancelar lote
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setBulkOpen(false)}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-300 transition hover:text-white"
+                      >
+                        Cerrar
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <p className="mt-1 text-[10.5px] text-zinc-500">
                   Arrastra una imagen propia sobre cualquier tarjeta o genera solo ese activo.
                   Las URLs se guardan en <code className="text-zinc-400">gameState.assetUrls</code> y
@@ -1189,7 +1497,7 @@ export function RpgStudioView({
                         character.voiceId,
                         character.requiresLipSync ? "lip-sync" : "voz en off",
                       ]}
-                      busy={busyAsset === `characters:${character.id}`}
+                      busy={busyAsset === `characters:${character.id}` || bulkBusy.includes(`characters:${character.id}`)}
                       dragging={draggingAsset === `characters:${character.id}`}
                       onDragState={(active) =>
                         setDraggingAsset(active ? `characters:${character.id}` : null)
@@ -1209,7 +1517,7 @@ export function RpgStudioView({
                       title={set.name}
                       subtitle="Set"
                       body={set.description}
-                      busy={busyAsset === `sets:${set.id}`}
+                      busy={busyAsset === `sets:${set.id}` || bulkBusy.includes(`sets:${set.id}`)}
                       dragging={draggingAsset === `sets:${set.id}`}
                       onDragState={(active) => setDraggingAsset(active ? `sets:${set.id}` : null)}
                       onUpload={(file) => void uploadAsset("sets", set.id, file)}
@@ -1227,7 +1535,7 @@ export function RpgStudioView({
                       title={prop.name}
                       subtitle="Prop"
                       body={prop.description}
-                      busy={busyAsset === `props:${prop.id}`}
+                      busy={busyAsset === `props:${prop.id}` || bulkBusy.includes(`props:${prop.id}`)}
                       dragging={draggingAsset === `props:${prop.id}`}
                       onDragState={(active) => setDraggingAsset(active ? `props:${prop.id}` : null)}
                       onUpload={(file) => void uploadAsset("props", prop.id, file)}
@@ -1339,7 +1647,11 @@ export function RpgStudioView({
                               key={scene.sceneNum}
                               scene={scene}
                               frameUrl={gameState?.sceneFrames?.[String(scene.sceneNum)]}
-                              busyAsset={busyAsset}
+                              busyAsset={
+                                bulkBusy.includes(`frame:${scene.sceneNum}`)
+                                  ? `frame:${scene.sceneNum}`
+                                  : busyAsset
+                              }
                               onUpdate={(changes) => updateScene(scene.sceneNum, changes)}
                               onUpdateAudio={(changes) => updateSceneAudio(scene.sceneNum, changes)}
                               onRemove={() => removeScene(scene.sceneNum)}

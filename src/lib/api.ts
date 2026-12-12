@@ -325,7 +325,8 @@ export async function generateImageBatch(
   signal?: AbortSignal,
   onStatusUpdate?: (status: string) => void,
   mode?: string,
-  engineMode?: "auto" | "creative_general" | "studio_exact" | "multiref_creative"
+  engineMode?: "auto" | "creative_general" | "studio_exact" | "multiref_creative",
+  onJobId?: (jobId: string) => void
 ): Promise<string[]> {
   if (signal?.aborted) throw new Error("Generación cancelada por el usuario.");
   if (!batchItems.length) return [];
@@ -343,6 +344,7 @@ export async function generateImageBatch(
     engineMode,
   });
 
+  if (data.jobId && onJobId) onJobId(data.jobId);
   if (Array.isArray(data.imageUrls) && data.imageUrls.length > 0) {
     return data.imageUrls;
   }
