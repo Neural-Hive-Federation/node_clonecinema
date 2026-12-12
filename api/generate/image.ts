@@ -44,6 +44,10 @@ async function pushKaggleScript(params: {
     language: "python",
     kernelType: "script",
     isPrivate: true,
+    // `NvidiaTeslaT4` es el identificador oficial del acelerador GPU. Kaggle
+    // retiró la T4 simple: el kernel usa un solo dispositivo (`cuda:0`) y no
+    // reserva la segunda tarjeta, así que pide la sesión GPU estándar.
+    machineShape: "NvidiaTeslaT4",
     enableGpu: params.enableGpu !== false,
     enableInternet: true,
   };

@@ -56,6 +56,10 @@ export async function pushKernelViaRest(params: {
       language: "python",
       kernelType: "script",
       isPrivate: true,
+      // `NvidiaTeslaT4` es el identificador oficial del acelerador GPU. Kaggle
+      // retiró la T4 simple: este pool entrega una máquina con GPU y el kernel
+      // usa un solo dispositivo (`cuda:0`), sin reservar la segunda tarjeta.
+      machineShape: "NvidiaTeslaT4",
       enableGpu: params.enableGpu !== false,
       enableInternet: true,
     }),
@@ -99,7 +103,7 @@ export async function getKernelSessionStatus(
     typeof data?.failureMessage === "string" && data.failureMessage.trim()
       ? data.failureMessage.trim()
       : undefined;
-  return { status: String(data?.status || "QUEUED"), failureMessage };
+  return { status: String(data?.status || "QUEUED").toUpperCase(), failureMessage };
 }
 
 export async function listKernelSessionOutput(

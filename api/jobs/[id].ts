@@ -53,9 +53,68 @@ async function getKaggleKernelStatus(params: {
 
   const data = (await res.json()) as any;
   return {
-    status: data.status || "QUEUED",
+    status: String(data.status || "QUEUED").toUpperCase(),
     failureMessage: typeof data.failureMessage === "string" && data.failureMessage.trim() ? data.failureMessage.trim() : undefined,
   };
+}
+
+/** Kaggle ya no puede cambiar este estado: sesión cancelada, con error o fallida. */
+function isTerminalKaggleStatus(status: string): boolean {
+  const value = String(status || "").toUpperCase();
+  return value.includes("CANCEL") || value.includes("ERROR") || value.includes("FAILED");
+}
+
+/** La sesión de Kaggle se detuvo (Stop Session o cancelación pedida desde aquí). */
+function isCancelKaggleStatus(status: string): boolean {
+  return String(status || "").toUpperCase().includes("CANCEL");
+}
+
+/**
+ * Detiene la sesión real de Kaggle. El endpoint acepta el `versionNumber`
+ * del kernel como `kernel_session_id`, así que `ref@12` -> sesión 12.
+ */
+async function cancelKaggleSession(
+  kernelRef: string
+): Promise<{ ok: boolean; detail: string }> {
+  const [refPart, verPart] = String(kernelRef || "").split("@");
+  const sessionId = Number.parseInt(verPart || "", 10);
+  if (!refPart || !Number.isInteger(sessionId) || sessionId <= 0) {
+    return { ok: false, detail: "El job no tiene versión de sesión de Kaggle." };
+  }
+
+  let headers: HeadersInit;
+  try {
+    headers = getKaggleAuthHeaders();
+  } catch (authErr: any) {
+    return { ok: false, detail: authErr?.message || "Sin token de Kaggle." };
+  }
+
+  const attempts: { url: string; body?: string }[] = [
+    {
+      url: `${KAGGLE_API_BASE}/kernels.KernelsApiService/CancelKernelSession`,
+      body: JSON.stringify({ kernelSessionId: sessionId }),
+    },
+    { url: `https://www.kaggle.com/api/v1/kernels/cancel-session/${sessionId}` },
+  ];
+
+  let detail = "Kaggle no respondió.";
+  for (const attempt of attempts) {
+    try {
+      const res = await fetch(attempt.url, {
+        method: "POST",
+        headers,
+        body: attempt.body,
+      });
+      if (res.ok) {
+        return { ok: true, detail: `Sesión ${sessionId} cancelada en Kaggle.` };
+      }
+      const text = await res.text().catch(() => "");
+      detail = `Kaggle ${res.status}: ${text.slice(0, 160)}`;
+    } catch (cancelErr: any) {
+      detail = cancelErr?.message || "Error de red al cancelar en Kaggle.";
+    }
+  }
+  return { ok: false, detail };
 }
 
 async function getKaggleKernelOutput(params: {
@@ -147,20 +206,34 @@ export default async function handler(req: any, res: any) {
 
     // Soporte para cancelación explícita por parte del usuario desde el frontend
     if (req.method === "DELETE" || (req.method === "POST" && req.body?.action === "cancel")) {
+      let kaggleDetail = "Sin sesión de Kaggle que detener.";
+
       if (job) {
+        const provider = String(job.provider || "");
+        const usesKaggle =
+          provider === "kaggle" || provider === "rpg_kaggle" || provider === "rpg";
+
+        if (usesKaggle && job.kernel_ref) {
+          const kaggle = await cancelKaggleSession(String(job.kernel_ref)).catch(() => null);
+          if (kaggle) kaggleDetail = kaggle.detail;
+          console.log(`[jobs/[id]] Cancelación ${job.id}: ${kaggleDetail}`);
+        }
+
         await supabase
           .from("ai_jobs")
           .update({
             status: "cancelled",
-            error: "Cancelado por el usuario desde el panel de control.",
+            error: "Cancelado por el usuario.",
             updated_at: new Date().toISOString(),
           })
           .eq("id", job.id);
       }
+
       return res.status(200).json({
         success: true,
         cancelled: true,
-        message: "El trabajo de renderizado ha sido cancelado con éxito.",
+        kaggle: kaggleDetail,
+        message: "Trabajo cancelado por el usuario.",
       });
     }
 
@@ -201,6 +274,17 @@ export default async function handler(req: any, res: any) {
         imageUrl: job.kind === "image" ? primaryUrl : undefined,
         imageUrls: job.kind === "image" && allUrls.length > 0 ? allUrls : undefined,
         videoUrl: job.kind === "video" ? job.output_url : undefined,
+      });
+    }
+
+    // 2.1. Si el usuario lo canceló
+    if (job.status === "cancelled") {
+      return res.status(200).json({
+        success: false,
+        jobId: job.id,
+        status: "cancelled",
+        done: true,
+        error: job.error || "Cancelado por el usuario.",
       });
     }
 
@@ -567,10 +651,16 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        if (kStatus === "ERROR" || kStatus === "CANCELLED") {
-          const errDetail = kFailureMessage
-            ? `El cuaderno de Kaggle finalizó con estado: ${kStatus} (${kFailureMessage.slice(0, 220)})`
+        // Cancelación instantánea: CANCEL_REQUESTED, CANCELLED, CANCELLING,
+        // ERROR o FAILED son terminales. No esperamos al watchdog de 10 min.
+        if (isTerminalKaggleStatus(kStatus)) {
+          const cancelled = isCancelKaggleStatus(kStatus);
+          const baseMessage = cancelled
+            ? "Sesión cancelada en Kaggle."
             : `El cuaderno de Kaggle finalizó con estado: ${kStatus}`;
+          const errDetail = kFailureMessage
+            ? `${baseMessage} (${kFailureMessage.slice(0, 220)})`
+            : baseMessage;
           await supabase
             .from("ai_jobs")
             .update({

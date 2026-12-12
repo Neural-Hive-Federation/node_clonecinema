@@ -43,7 +43,7 @@ import {
   type RpgAssetSuggestion,
   type RpgAuditIssue,
 } from "./audit";
-import { generateImage } from "../../lib/api";
+import { cancelVideoJob, generateImage } from "../../lib/api";
 import { uploadImageFile } from "../../lib/imageUpload";
 import { uid } from "../../lib/project";
 import { Spinner } from "../../components/ui";
@@ -67,7 +67,7 @@ interface ActivityEntry {
 
 interface RenderJobView {
   jobId: string;
-  status: "queued" | "running" | "completed" | "failed";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
   phase: string;
   progress: number;
   message: string;
@@ -168,6 +168,10 @@ export function RpgStudioView({
   const [assetPhase, setAssetPhase] = useState<Record<string, string>>({});
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [activityOpen, setActivityOpen] = useState(false);
+
+  // Cancelación: un AbortController y el job de Kaggle por tarjeta.
+  const assetAborts = useRef<Record<string, AbortController>>({});
+  const assetJobIds = useRef<Record<string, string>>({});
 
   const pushActivity = useCallback((tone: ActivityEntry["tone"], text: string) => {
     const entry: ActivityEntry = {
@@ -383,6 +387,8 @@ export function RpgStudioView({
     const aspect = aspectFor(kind);
     const startedAt = Date.now();
     let shortJob = "—";
+    const controller = new AbortController();
+    assetAborts.current[key] = controller;
 
     setError(null);
     clearAssetError(key);
@@ -396,7 +402,7 @@ export function RpgStudioView({
         aspect,
         undefined,
         undefined,
-        undefined,
+        controller.signal,
         (status) => {
           setPhase(key, statusText(status, shortJob));
           pushActivity("info", `${key} · sondéo job ${shortJob}: ${status || "sin estado"}`);
@@ -407,6 +413,7 @@ export function RpgStudioView({
         RPG_IMAGE_ENGINE_MODE,
         (jobId) => {
           shortJob = shortJobId(jobId);
+          assetJobIds.current[key] = jobId;
           pushActivity("info", `${key} · job Kaggle ${jobId}`);
         }
       );
@@ -421,14 +428,42 @@ export function RpgStudioView({
       pushActivity("ok", `${key} · guardado en gameState.assetUrls (${seconds}s)`);
       return true;
     } catch (err: any) {
-      const message = errorDetail(err);
+      const cancelled = controller.signal.aborted;
+      const message = cancelled ? "Cancelado por el usuario." : errorDetail(err);
       setAssetError(key, message);
-      setError(`${key}: ${message}`);
-      pushActivity("error", `${key} · ${message}`);
+      if (!cancelled) setError(`${key}: ${message}`);
+      pushActivity(cancelled ? "info" : "error", `${key} · ${message}`);
       return false;
     } finally {
+      delete assetAborts.current[key];
+      delete assetJobIds.current[key];
       setBusyAsset(null);
       clearPhase(key);
+    }
+  }
+
+  /**
+   * Cancela una generación en curso: aborta el sondeo local, marca el job como
+   * `cancelled` en Supabase (POST /api/jobs/:id con action=cancel) y libera la
+   * tarjeta al instante. El servidor intenta detener la sesión de Kaggle.
+   */
+  async function cancelGeneration(key: string) {
+    const controller = assetAborts.current[key];
+    const jobId = assetJobIds.current[key];
+    delete assetAborts.current[key];
+    delete assetJobIds.current[key];
+
+    if (controller) controller.abort();
+    setBusyAsset(null);
+    clearPhase(key);
+    setAssetError(key, "Cancelado por el usuario.");
+    pushActivity(
+      "info",
+      `${key} · cancelación pedida${jobId ? ` (job ${shortJobId(jobId)})` : ""}`
+    );
+
+    if (jobId) {
+      await cancelVideoJob(jobId).catch(() => null);
     }
   }
 
@@ -531,6 +566,9 @@ export function RpgStudioView({
     const startedAt = Date.now();
     let shortJob = "—";
 
+    const controller = new AbortController();
+    assetAborts.current[key] = controller;
+
     setBusyAsset(key);
     clearAssetError(key);
     setError(null);
@@ -546,7 +584,7 @@ export function RpgStudioView({
         episode.seoSocial.aspectRatio,
         references,
         undefined,
-        undefined,
+        controller.signal,
         (status) => {
           setPhase(key, statusText(status, shortJob));
           pushActivity("info", `${key} · sondéo job ${shortJob}: ${status || "sin estado"}`);
@@ -557,6 +595,7 @@ export function RpgStudioView({
         RPG_IMAGE_ENGINE_MODE,
         (jobId) => {
           shortJob = shortJobId(jobId);
+          assetJobIds.current[key] = jobId;
           pushActivity("info", `${key} · job Kaggle ${jobId}`);
         }
       );
@@ -570,11 +609,14 @@ export function RpgStudioView({
       const seconds = Math.round((Date.now() - startedAt) / 1000);
       pushActivity("ok", `${key} · guardado en gameState.sceneFrames (${seconds}s)`);
     } catch (err: any) {
-      const message = errorDetail(err);
+      const cancelled = controller.signal.aborted;
+      const message = cancelled ? "Cancelado por el usuario." : errorDetail(err);
       setAssetError(key, message);
-      setError(`${key}: ${message}`);
-      pushActivity("error", `${key} · ${message}`);
+      if (!cancelled) setError(`${key}: ${message}`);
+      pushActivity(cancelled ? "info" : "error", `${key} · ${message}`);
     } finally {
+      delete assetAborts.current[key];
+      delete assetJobIds.current[key];
       setBusyAsset(null);
       clearPhase(key);
     }
@@ -676,10 +718,15 @@ export function RpgStudioView({
               gameState: { ...(prev.gameState as RpgGameState), masterVideoUrl: status.masterVideoUrl },
             }));
           }
-          if (status.status === "completed" || status.status === "failed") {
+          if (
+            status.status === "completed" ||
+            status.status === "failed" ||
+            status.status === "cancelled"
+          ) {
             stopPolling();
             setBusy(null);
             if (status.status === "failed") setError(status.error || "El render falló.");
+            if (status.status === "cancelled") setError("Cancelado por el usuario.");
           }
         } catch {
           /* un fallo de red no corta el sondeo */
@@ -689,6 +736,30 @@ export function RpgStudioView({
       setError(err?.message || "No se pudo iniciar el render.");
       setBusy(null);
     }
+  }
+
+  /** Cancela el episodio: corta el sondeo y marca el job como cancelado. */
+  async function cancelRender() {
+    const jobId = job?.jobId;
+    stopPolling();
+    setBusy(null);
+    setJob((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: "cancelled",
+            phase: "failed",
+            message: "Cancelado por el usuario.",
+            error: "Cancelado por el usuario.",
+          }
+        : prev
+    );
+    setError("Cancelado por el usuario.");
+    pushActivity(
+      "info",
+      `Render maestro · cancelación pedida${jobId ? ` (job ${shortJobId(jobId)})` : ""}`
+    );
+    if (jobId) await cancelVideoJob(jobId).catch(() => null);
   }
 
   /* ------------------------- Decisión ------------------------- */
@@ -1126,6 +1197,7 @@ export function RpgStudioView({
                       onUpload={(file) => void uploadAsset("characters", character.id, file)}
                       onGenerate={() => generateAsset("characters", character.id)}
                       onRetry={() => generateAsset("characters", character.id)}
+                      onCancel={() => void cancelGeneration(`characters:${character.id}`)}
                       phase={assetPhase[`characters:${character.id}`]}
                       errorMessage={assetErrors[`characters:${character.id}`]}
                     />
@@ -1143,6 +1215,7 @@ export function RpgStudioView({
                       onUpload={(file) => void uploadAsset("sets", set.id, file)}
                       onGenerate={() => generateAsset("sets", set.id)}
                       onRetry={() => generateAsset("sets", set.id)}
+                      onCancel={() => void cancelGeneration(`sets:${set.id}`)}
                       phase={assetPhase[`sets:${set.id}`]}
                       errorMessage={assetErrors[`sets:${set.id}`]}
                     />
@@ -1160,6 +1233,7 @@ export function RpgStudioView({
                       onUpload={(file) => void uploadAsset("props", prop.id, file)}
                       onGenerate={() => generateAsset("props", prop.id)}
                       onRetry={() => generateAsset("props", prop.id)}
+                      onCancel={() => void cancelGeneration(`props:${prop.id}`)}
                       phase={assetPhase[`props:${prop.id}`]}
                       errorMessage={assetErrors[`props:${prop.id}`]}
                     />
@@ -1275,6 +1349,7 @@ export function RpgStudioView({
                               frameError={assetErrors[`frame:${scene.sceneNum}`]}
                               framePhase={assetPhase[`frame:${scene.sceneNum}`]}
                               onRetryFrame={() => void generateSceneFrame(scene)}
+                              onCancelFrame={() => void cancelGeneration(`frame:${scene.sceneNum}`)}
                             />
                           ))}
                         </div>
@@ -1288,18 +1363,31 @@ export function RpgStudioView({
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <SectionTitle icon={<Film size={14} />} title="Render maestro" />
-                  <button
-                    onClick={startRender}
-                    disabled={busy === "render" || job?.status === "running"}
-                    className="flex items-center gap-1.5 rounded-xl bg-signal px-3.5 py-2 text-[12px] font-bold text-black transition hover:bg-lime-300 disabled:opacity-40"
-                  >
-                    {busy === "render" || job?.status === "running" ? (
-                      <Spinner size={12} />
-                    ) : (
-                      <Play size={12} className="fill-black" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={startRender}
+                      disabled={busy === "render" || job?.status === "running"}
+                      className="flex items-center gap-1.5 rounded-xl bg-signal px-3.5 py-2 text-[12px] font-bold text-black transition hover:bg-lime-300 disabled:opacity-40"
+                    >
+                      {busy === "render" || job?.status === "running" ? (
+                        <Spinner size={12} />
+                      ) : (
+                        <Play size={12} className="fill-black" />
+                      )}
+                      {job?.status === "running" ? "Renderizando…" : "Renderizar Episodio"}
+                    </button>
+                    {(busy === "render" ||
+                      job?.status === "running" ||
+                      job?.status === "queued") && (
+                      <button
+                        onClick={() => void cancelRender()}
+                        className="flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[12px] font-bold text-red-200 transition hover:bg-red-500/20"
+                        title="Cortar el sondeo y cancelar la sesión de Kaggle"
+                      >
+                        Cancelar
+                      </button>
                     )}
-                    {job?.status === "running" ? "Renderizando…" : "Renderizar Episodio"}
-                  </button>
+                  </div>
                 </div>
 
                 {job && (
@@ -1569,6 +1657,7 @@ function AssetCard({
   onUpload,
   onGenerate,
   onRetry,
+  onCancel,
 }: {
   image?: string;
   title: string;
@@ -1583,6 +1672,7 @@ function AssetCard({
   onUpload: (file: File) => void;
   onGenerate: () => void;
   onRetry?: () => void;
+  onCancel?: () => void;
 }) {
   const inputId = `rpg-asset-${subtitle}-${title}`.replace(/[^a-zA-Z0-9-]/g, "-");
   return (
@@ -1673,6 +1763,15 @@ function AssetCard({
             {busy ? <Spinner size={10} /> : <Sparkles size={10} />}
             {image ? "Regenerar" : "Generar imagen"}
           </button>
+          {busy && onCancel && (
+            <button
+              onClick={onCancel}
+              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] font-bold text-red-200 transition hover:bg-red-500/20"
+              title="Detener el sondeo y cancelar el job en Kaggle"
+            >
+              Cancelar
+            </button>
+          )}
           <input
             id={inputId}
             type="file"
@@ -1709,6 +1808,7 @@ function SceneCard({
   frameError,
   framePhase,
   onRetryFrame,
+  onCancelFrame,
 }: {
   scene: RpgSceneNode;
   frameUrl?: string;
@@ -1716,6 +1816,7 @@ function SceneCard({
   frameError?: string;
   framePhase?: string;
   onRetryFrame?: () => void;
+  onCancelFrame?: () => void;
   onUpdate: (changes: Partial<RpgSceneNode>) => void;
   onUpdateAudio: (changes: Partial<RpgSceneAudio>) => void;
   onRemove: () => void;
@@ -1959,6 +2060,15 @@ function SceneCard({
             {busyFrame ? <Spinner size={10} /> : <Sparkles size={10} />}
             {frameUrl ? "Regenerar frame" : "Generar frame"}
           </button>
+          {busyFrame && onCancelFrame && (
+            <button
+              onClick={onCancelFrame}
+              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] font-bold text-red-200 transition hover:bg-red-500/20"
+              title="Detener el sondeo y cancelar el job en Kaggle"
+            >
+              Cancelar
+            </button>
+          )}
           <input
             id={inputId}
             type="file"

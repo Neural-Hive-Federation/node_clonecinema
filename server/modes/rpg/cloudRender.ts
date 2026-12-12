@@ -240,25 +240,31 @@ const KERNEL_CHECK_MS = 8000;
  */
 export async function pollCloudRender(jobId: string, kernelRef: string): Promise<CloudRenderState> {
   const row = await readPersistedRow(jobId);
+  // El usuario puede cancelar desde la UI: la fila manda antes de mirar Kaggle.
+  const rowCancelled = row?.status === "cancelled";
   const base: CloudRenderState = {
     status:
       row?.status === "done"
         ? "completed"
-        : row?.status === "error"
+        : row?.status === "error" || rowCancelled
         ? "failed"
         : row?.status === "queued"
         ? "queued"
         : "running",
-    phase: String(row?.phase || (row?.status === "done" ? "completed" : "queued")),
+    phase: String(
+      row?.phase || (row?.status === "done" ? "completed" : rowCancelled ? "failed" : "queued")
+    ),
     progress: Number(row?.progress ?? (row?.status === "done" ? 100 : 0)),
     message:
       row?.status === "done"
         ? "Episodio maestro listo."
+        : rowCancelled
+        ? "Cancelado por el usuario."
         : row?.status === "error"
         ? row?.error || "El render falló."
         : "Renderizando en Kaggle.",
     masterVideoUrl: row?.output_url || null,
-    error: row?.error || null,
+    error: rowCancelled ? "Cancelado por el usuario." : row?.error || null,
   };
 
   if (base.status === "completed" || base.status === "failed") return base;
@@ -284,17 +290,20 @@ export async function pollCloudRender(jobId: string, kernelRef: string): Promise
   try {
     const { status, failureMessage } = await getKernelSessionStatus(kernel);
 
-    if (status === "ERROR" || status === "CANCELLED") {
+    const normalized = String(status || "").toUpperCase();
+    // CANCEL_REQUESTED / CANCELLED / CANCELLING / ERROR / FAILED son terminales:
+    // no esperamos al watchdog cuando el usuario pulsa Stop Session en Kaggle.
+    if (normalized.includes("CANCEL") || normalized.includes("ERROR") || normalized.includes("FAILED")) {
       const detail = failureMessage ? ` (${failureMessage.slice(0, 200)})` : "";
-      const state = await failCloudRender(
-        jobId,
-        `Kaggle terminó el episodio con estado ${status}${detail}. Créditos devueltos.`
-      );
+      const reason = normalized.includes("CANCEL")
+        ? `Sesión cancelada en Kaggle${detail}. Créditos devueltos.`
+        : `Kaggle terminó el episodio con estado ${normalized}${detail}. Créditos devueltos.`;
+      const state = await failCloudRender(jobId, reason);
       lastKernelCheck.set(jobId, { at: Date.now(), result: state });
       return state;
     }
 
-    if (status === "COMPLETE") {
+    if (normalized === "COMPLETE") {
       let masterUrl = row?.output_url || null;
       if (!masterUrl) {
         const output = await listKernelSessionOutput(kernel).catch(() => null);
