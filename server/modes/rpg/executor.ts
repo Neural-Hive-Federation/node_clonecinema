@@ -401,10 +401,17 @@ async function renderImage(input: {
 
 async function generateAssets(
   job: RpgRenderJob,
-  plan: RpgEpisodePlan
+  plan: RpgEpisodePlan,
+  existing?: RpgGameState["assetUrls"]
 ): Promise<{ manifest: RpgAssetManifest; urls: NonNullable<RpgGameState["assetUrls"]> }> {
   const manifest: RpgAssetManifest = JSON.parse(JSON.stringify(plan.assetsManifest));
-  const urls: NonNullable<RpgGameState["assetUrls"]> = { characters: {}, sets: {}, props: {} };
+  // Reutiliza lo que el usuario ya generó o subió desde el Estudio: solo
+  // se genera lo que falta en la Biblia Visual.
+  const urls: NonNullable<RpgGameState["assetUrls"]> = {
+    characters: { ...(existing?.characters || {}) },
+    sets: { ...(existing?.sets || {}) },
+    props: { ...(existing?.props || {}) },
+  };
   const aspect = aspectRatioFor(plan);
   const style = plan.campaignState.globalVisualStyle;
 
@@ -416,6 +423,10 @@ async function generateAssets(
   };
 
   for (const character of manifest.characters) {
+    if (urls.characters[character.id]) {
+      step();
+      continue;
+    }
     const prompt = character.imagePrompt || `${style} Cinematic portrait of ${character.name}, ${character.description}, ${character.wardrobe ? character.wardrobe + "," : ""} original character design, ultra detailed.`;
     urls.characters[character.id] = await renderImage({
       prompt,
@@ -427,6 +438,10 @@ async function generateAssets(
   }
 
   for (const set of manifest.sets) {
+    if (urls.sets[set.id]) {
+      step();
+      continue;
+    }
     urls.sets[set.id] = await renderImage({
       prompt: set.imagePrompt || `${style} Empty ${set.name}: ${set.description}, no people, establishing shot, ultra detailed.`,
       aspectRatio: aspect,
@@ -437,6 +452,10 @@ async function generateAssets(
   }
 
   for (const prop of manifest.props) {
+    if (urls.props[prop.id]) {
+      step();
+      continue;
+    }
     urls.props[prop.id] = await renderImage({
       prompt: prop.imagePrompt || `${style} Cinematic hero prop shot of ${prop.name}: ${prop.description}, macro, dramatic rim light.`,
       aspectRatio: "1:1",
@@ -577,7 +596,8 @@ async function renderScene(
   manifest: RpgAssetManifest,
   urls: NonNullable<RpgGameState["assetUrls"]>,
   tmpDir: string,
-  voicePath?: string
+  voicePath?: string,
+  sceneFrames?: Record<string, string>
 ): Promise<string> {
   const setUrl = urls.sets[scene.setId];
   const characterUrl = scene.speakingCharacterId
@@ -589,13 +609,17 @@ async function renderScene(
       ? `${scene.initialImagePrompt}. Keep the character identity and wardrobe from the reference.`
       : scene.initialImagePrompt;
 
-  const frameUrl = await renderImage({
-    prompt: framePrompt,
-    aspectRatio: aspectRatioFor(plan),
-    userId: job.userId,
-    kind: "flux_redux",
-    references: { character: characterUrl, location: setUrl, prop: urls.props[scene.propIds[0]] },
-  });
+  // Frame ya generado o subido desde el Estudio: no se vuelve a generar.
+  const presetFrame = sceneFrames?.[String(scene.sceneNum)];
+  const frameUrl =
+    presetFrame ||
+    (await renderImage({
+      prompt: framePrompt,
+      aspectRatio: aspectRatioFor(plan),
+      userId: job.userId,
+      kind: "flux_redux",
+      references: { character: characterUrl, location: setUrl, prop: urls.props[scene.propIds[0]] },
+    }));
 
   // Retrato hablado: SadTalker si hay nodo online; si no, Wan I2V suave (1 clip).
   if (scene.renderMode === "talking_portrait" && voicePath) {
@@ -736,7 +760,7 @@ async function executeEpisode({ job, plan, gameState }: ExecuteInput): Promise<v
     }
 
     setPhase(job, "assets", 5, "Generando retratos, escenarios y props.");
-    const { manifest, urls } = await generateAssets(job, plan);
+    const { manifest, urls } = await generateAssets(job, plan, gameState.assetUrls);
     gameState.assetUrls = urls;
     await saveProjectGameState(job.projectId, gameState);
 
@@ -755,7 +779,16 @@ async function executeEpisode({ job, plan, gameState }: ExecuteInput): Promise<v
     const sceneVideos: string[] = [];
     for (let i = 0; i < plan.scenes.length; i += 1) {
       const scene = plan.scenes[i];
-      const clip = await renderScene(job, plan, scene, manifest, urls, tmpDir, sceneInputs[i].voicePath);
+      const clip = await renderScene(
+        job,
+        plan,
+        scene,
+        manifest,
+        urls,
+        tmpDir,
+        sceneInputs[i].voicePath,
+        gameState.sceneFrames
+      );
       sceneVideos.push(clip);
       setPhase(job, "video", 45 + ((i + 1) / plan.scenes.length) * 35, `Escena ${i + 1}/${plan.scenes.length} lista.`);
     }

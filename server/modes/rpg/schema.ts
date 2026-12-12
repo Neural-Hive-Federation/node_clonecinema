@@ -250,7 +250,12 @@ export const rpgChatSchema = {
   type: Type.OBJECT,
   properties: {
     reply: { type: Type.STRING, description: "Respuesta breve del Director RPG" },
-    action: { type: Type.STRING, enum: ["chat", "episode"] },
+    action: {
+      type: Type.STRING,
+      enum: ["chat", "episode", "generate_episode"],
+      description:
+        "chat = solo conversa (no devuelve episodePlan); episode o generate_episode = crea o reestructura el episodio completo",
+    },
     episodePlan: rpgEpisodePlanSchema,
   },
   required: ["reply", "action"],

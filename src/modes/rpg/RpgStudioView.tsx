@@ -1,30 +1,50 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   Clapperboard,
   Download,
   Film,
   Gauge,
+  ImagePlus,
   Lock,
   Play,
+  Plus,
   Power,
   RefreshCw,
   Server,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  Trash2,
   TriangleAlert,
   Unlock,
+  Upload,
   Users,
+  Wand2,
 } from "lucide-react";
 import type { ChatMessage, Project, ProjectUpdater } from "../../types";
 import type {
+  RpgAssetKind,
   RpgChoiceLetter,
   RpgChoiceOption,
   RpgEpisodePlan,
   RpgGameState,
+  RpgSceneAudio,
   RpgSceneNode,
 } from "./types";
+import {
+  addAssetToManifest,
+  auditRpgEpisode,
+  rpgAssetPrompt,
+  type RpgAssetSuggestion,
+  type RpgAuditIssue,
+} from "./audit";
+import { generateImage } from "../../lib/api";
+import { uploadImageFile } from "../../lib/imageUpload";
 import { uid } from "../../lib/project";
 import { Spinner } from "../../components/ui";
 
@@ -81,7 +101,7 @@ export function RpgStudioView({
   onBackToChat: () => void;
   onOpenChat: () => void;
 }) {
-  const gameState = project.gameState;
+  const gameState = project.gameState as RpgGameState | undefined;
   const episode = gameState?.lastEpisode;
 
   const [nodes, setNodes] = useState<NodeState>({ wan: false, sadtalker: false, loading: true });
@@ -90,6 +110,13 @@ export function RpgStudioView({
   const [busy, setBusy] = useState<null | "render" | "choice" | "shutdown">(null);
   const [appliedLetter, setAppliedLetter] = useState<RpgChoiceLetter | null>(null);
   const pollRef = useRef<number | null>(null);
+
+  // Control quirúrgico: activos, frames, auditoría y arrastre.
+  const [busyAsset, setBusyAsset] = useState<string | null>(null);
+  const [assetProgress, setAssetProgress] = useState<{ done: number; total: number } | null>(null);
+  const [draggingAsset, setDraggingAsset] = useState<string | null>(null);
+  const [issues, setIssues] = useState<RpgAuditIssue[] | null>(null);
+  const [autoAudit, setAutoAudit] = useState(false);
 
   /* ------------------------- Nodos GPU ------------------------- */
 
@@ -133,6 +160,288 @@ export function RpgStudioView({
     } finally {
       setBusy(null);
     }
+  }
+
+  /* ------------------------- Edición del episodio ------------------------- */
+
+  /** Aplica un cambio al episodio. `patch` lo guarda y sincroniza solo. */
+  const updateEpisode = useCallback(
+    (mutate: (plan: RpgEpisodePlan) => RpgEpisodePlan) => {
+      patch((prev) => {
+        const current = (prev.gameState as RpgGameState | undefined)?.lastEpisode;
+        if (!current) return {};
+        return {
+          gameState: {
+            ...(prev.gameState as RpgGameState),
+            lastEpisode: mutate(current),
+          },
+        };
+      });
+    },
+    [patch]
+  );
+
+  const updateScene = (sceneNum: number, changes: Partial<RpgSceneNode>) => {
+    updateEpisode((plan) => ({
+      ...plan,
+      scenes: plan.scenes.map((scene) =>
+        scene.sceneNum === sceneNum ? { ...scene, ...changes } : scene
+      ),
+    }));
+  };
+
+  const updateSceneAudio = (sceneNum: number, changes: Partial<RpgSceneAudio>) => {
+    updateEpisode((plan) => ({
+      ...plan,
+      scenes: plan.scenes.map((scene) =>
+        scene.sceneNum === sceneNum ? { ...scene, audio: { ...scene.audio, ...changes } } : scene
+      ),
+    }));
+  };
+
+  function addScene(act: RpgSceneNode["act"]) {
+    if (!episode) return;
+    const sceneNum = Math.max(0, ...episode.scenes.map((s) => s.sceneNum)) + 1;
+    const firstChar = episode.assetsManifest.characters[0]?.id;
+    const firstSet = episode.assetsManifest.sets[0]?.id || "";
+    const scene: RpgSceneNode = {
+      sceneNum,
+      act,
+      renderMode: act === "decision_climax" ? "talking_portrait" : "wan_chained",
+      setId: firstSet,
+      characterIds: firstChar ? [firstChar] : [],
+      propIds: [],
+      durationSec: 12,
+      wanClipsCount: 3,
+      initialImagePrompt: "",
+      chainMotionPrompts: [],
+      cameraMotion: "Plano fijo",
+      audio: {
+        voiceType: "narrator",
+        spokenText: "",
+        sfxTags: [],
+        aiMusicPrompt: `${episode.campaignState.globalVisualStyle} Original cinematic score, no vocals.`,
+        musicMood: "Neutro",
+      },
+    };
+    updateEpisode((plan) => ({ ...plan, scenes: [...plan.scenes, scene] }));
+  }
+
+  function removeScene(sceneNum: number) {
+    updateEpisode((plan) => ({
+      ...plan,
+      scenes: plan.scenes.filter((scene) => scene.sceneNum !== sceneNum),
+    }));
+  }
+
+  function moveScene(sceneNum: number, direction: -1 | 1) {
+    updateEpisode((plan) => {
+      const index = plan.scenes.findIndex((scene) => scene.sceneNum === sceneNum);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= plan.scenes.length) return plan;
+      const scenes = [...plan.scenes];
+      const [moved] = scenes.splice(index, 1);
+      scenes.splice(target, 0, moved);
+      return { ...plan, scenes };
+    });
+  }
+
+  /* ------------------------- Biblia visual ------------------------- */
+
+  const saveAssetUrl = (kind: RpgAssetKind, id: string, url: string) => {
+    patch((prev) => {
+      const state = prev.gameState as RpgGameState | undefined;
+      if (!state) return {};
+      const assetUrls = state.assetUrls || { characters: {}, sets: {}, props: {} };
+      return {
+        gameState: {
+          ...state,
+          assetUrls: { ...assetUrls, [kind]: { ...assetUrls[kind], [id]: url } },
+        },
+      };
+    });
+  };
+
+  const saveSceneFrame = (sceneNum: number, url: string) => {
+    patch((prev) => {
+      const state = prev.gameState as RpgGameState | undefined;
+      if (!state) return {};
+      return {
+        gameState: { ...state, sceneFrames: { ...(state.sceneFrames || {}), [String(sceneNum)]: url } },
+      };
+    });
+  };
+
+  const aspectFor = (kind: RpgAssetKind): string => {
+    const planAspect = episode?.seoSocial?.aspectRatio || project.format || "9:16";
+    if (kind === "props") return "1:1";
+    if (kind === "sets") return planAspect;
+    return planAspect === "16:9" ? "16:9" : "9:16";
+  };
+
+  async function runAssetGeneration(kind: RpgAssetKind, id: string, prompt: string) {
+    if (!prompt.trim()) {
+      setError("Este activo no tiene prompt. Escribe una descripción o usa la imagen propia.");
+      return;
+    }
+    setBusyAsset(`${kind}:${id}`);
+    setError(null);
+    try {
+      const url = await generateImage(
+        prompt,
+        aspectFor(kind),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        "rpg",
+        "creative_general"
+      );
+      saveAssetUrl(kind, id, url);
+    } catch (err: any) {
+      setError(err?.message || "No se pudo generar la imagen del activo.");
+    } finally {
+      setBusyAsset(null);
+    }
+  }
+
+  function generateAsset(kind: RpgAssetKind, id: string) {
+    if (!episode) return;
+    const asset = (episode.assetsManifest[kind] as any[]).find((item) => item.id === id);
+    if (!asset) return;
+    void runAssetGeneration(
+      kind,
+      id,
+      rpgAssetPrompt(kind, asset, episode.campaignState.globalVisualStyle)
+    );
+  }
+
+  async function generateBible() {
+    if (!episode || busyAsset || assetProgress) return;
+    const jobs: { kind: RpgAssetKind; id: string; prompt: string }[] = [
+      ...episode.assetsManifest.characters.map((item) => ({
+        kind: "characters" as const,
+        id: item.id,
+        prompt: rpgAssetPrompt("characters", item, episode.campaignState.globalVisualStyle),
+      })),
+      ...episode.assetsManifest.sets.map((item) => ({
+        kind: "sets" as const,
+        id: item.id,
+        prompt: rpgAssetPrompt("sets", item, episode.campaignState.globalVisualStyle),
+      })),
+      ...episode.assetsManifest.props.map((item) => ({
+        kind: "props" as const,
+        id: item.id,
+        prompt: rpgAssetPrompt("props", item, episode.campaignState.globalVisualStyle),
+      })),
+    ];
+    setError(null);
+    setAssetProgress({ done: 0, total: jobs.length });
+    try {
+      for (let index = 0; index < jobs.length; index += 1) {
+        const item = jobs[index];
+        setBusyAsset(`${item.kind}:${item.id}`);
+        try {
+          const url = await generateImage(
+            item.prompt,
+            aspectFor(item.kind),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            "rpg",
+            "creative_general"
+          );
+          saveAssetUrl(item.kind, item.id, url);
+        } catch (err: any) {
+          setError(`${item.id}: ${err?.message || "falló la generación"}`);
+        }
+        setAssetProgress({ done: index + 1, total: jobs.length });
+      }
+    } finally {
+      setBusyAsset(null);
+      setAssetProgress(null);
+    }
+  }
+
+  async function uploadAsset(kind: RpgAssetKind, id: string, file: File) {
+    setBusyAsset(`${kind}:${id}`);
+    setError(null);
+    try {
+      const url = await uploadImageFile(file);
+      saveAssetUrl(kind, id, url);
+    } catch (err: any) {
+      setError(err?.message || "No se pudo subir la imagen.");
+    } finally {
+      setBusyAsset(null);
+    }
+  }
+
+  async function generateSceneFrame(scene: RpgSceneNode) {
+    if (!episode) return;
+    const characterId = scene.speakingCharacterId || scene.characterIds[0];
+    const references = {
+      character: characterId ? gameState?.assetUrls?.characters?.[characterId] : undefined,
+      location: gameState?.assetUrls?.sets?.[scene.setId],
+      prop: scene.propIds[0] ? gameState?.assetUrls?.props?.[scene.propIds[0]] : undefined,
+    };
+    setBusyAsset(`frame:${scene.sceneNum}`);
+    setError(null);
+    try {
+      const url = await generateImage(
+        scene.initialImagePrompt || `Cinematic frame of the scene ${scene.sceneNum}`,
+        episode.seoSocial.aspectRatio,
+        references,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        "rpg",
+        "creative_general"
+      );
+      saveSceneFrame(scene.sceneNum, url);
+    } catch (err: any) {
+      setError(err?.message || "No se pudo generar el frame de la escena.");
+    } finally {
+      setBusyAsset(null);
+    }
+  }
+
+  async function uploadSceneFrame(sceneNum: number, file: File) {
+    setBusyAsset(`frame:${sceneNum}`);
+    setError(null);
+    try {
+      saveSceneFrame(sceneNum, await uploadImageFile(file));
+    } catch (err: any) {
+      setError(err?.message || "No se pudo subir el frame.");
+    } finally {
+      setBusyAsset(null);
+    }
+  }
+
+  /* ------------------------- Auditor de coherencia ------------------------- */
+
+  const runAudit = () => {
+    if (!episode) return;
+    setAutoAudit(true);
+    setIssues(auditRpgEpisode(episode, gameState));
+  };
+
+  useEffect(() => {
+    if (!autoAudit || !episode) return;
+    const timer = window.setTimeout(() => setIssues(auditRpgEpisode(episode, gameState)), 900);
+    return () => window.clearTimeout(timer);
+  }, [autoAudit, episode, gameState]);
+
+  function implementSuggestion(suggestion: RpgAssetSuggestion) {
+    updateEpisode((plan) => addAssetToManifest(plan, suggestion));
+    setIssues((prev) => (prev ? prev.filter((i) => i.suggestion?.id !== suggestion.id) : prev));
+    void runAssetGeneration(suggestion.kind, suggestion.id, suggestion.imagePrompt);
   }
 
   /* ------------------------- Render ------------------------- */
@@ -242,6 +551,7 @@ export function RpgStudioView({
           selectedChoice: choice,
           episodeSeed: resolved.nextEpisodeSeed,
           format: project.format,
+          action: "generate_episode",
         }),
       });
       const chatData = await chatRes.json();
@@ -301,6 +611,8 @@ export function RpgStudioView({
 
   const masterVideoUrl = job?.masterVideoUrl || gameState?.masterVideoUrl || null;
   const aspect = episode?.seoSocial?.aspectRatio || (project.format as "9:16" | "16:9" | "1:1") || "9:16";
+  const auditErrors = (issues || []).filter((i) => i.severity === "error").length;
+  const auditWarnings = (issues || []).filter((i) => i.severity === "warning").length;
 
   /* ------------------------- Render UI ------------------------- */
 
@@ -432,9 +744,100 @@ export function RpgStudioView({
 
           {episode && (
             <>
+              {/* 1. Editor del episodio */}
+              <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SectionTitle icon={<Wand2 size={14} />} title="Editor del episodio" />
+                  <span className="text-[10.5px] text-zinc-500">
+                    Cada cambio se guarda en el proyecto y se sincroniza solo.
+                  </span>
+                </div>
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Título
+                    </span>
+                    <input
+                      className="field w-full text-[12px]"
+                      value={episode.episodeTitle}
+                      onChange={(e) =>
+                        updateEpisode((plan) => ({ ...plan, episodeTitle: e.target.value }))
+                      }
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Género
+                    </span>
+                    <input
+                      className="field w-full text-[12px]"
+                      value={episode.campaignState.universeGenre}
+                      onChange={(e) =>
+                        updateEpisode((plan) => ({
+                          ...plan,
+                          campaignState: { ...plan.campaignState, universeGenre: e.target.value },
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Sinopsis
+                    </span>
+                    <textarea
+                      className="field min-h-[62px] w-full resize-y text-[12px] leading-relaxed"
+                      value={episode.synopsis ?? episode.seoSocial.seoDescription}
+                      onChange={(e) =>
+                        updateEpisode((plan) => ({ ...plan, synopsis: e.target.value }))
+                      }
+                    />
+                  </label>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Estilo visual global
+                    </span>
+                    <textarea
+                      className="field min-h-[52px] w-full resize-y text-[11.5px] leading-relaxed"
+                      value={episode.campaignState.globalVisualStyle}
+                      onChange={(e) =>
+                        updateEpisode((plan) => ({
+                          ...plan,
+                          campaignState: { ...plan.campaignState, globalVisualStyle: e.target.value },
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
+              </section>
+
               {/* 2. Biblia visual */}
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
-                <SectionTitle icon={<Users size={14} />} title="Biblia visual del episodio" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SectionTitle icon={<Users size={14} />} title="Biblia visual del episodio" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={runAudit}
+                      className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:border-purple-400/60 hover:text-white"
+                    >
+                      <ShieldCheck size={11} /> Auditar coherencia
+                    </button>
+                    <button
+                      onClick={() => void generateBible()}
+                      disabled={Boolean(busyAsset) || Boolean(assetProgress)}
+                      className="flex items-center gap-1.5 rounded-lg border border-signal/40 bg-signal/10 px-2.5 py-1.5 text-[11px] font-bold text-signal transition hover:bg-signal/20 disabled:opacity-40"
+                    >
+                      {assetProgress ? <Spinner size={11} /> : <Sparkles size={11} />}
+                      {assetProgress
+                        ? `Generando ${assetProgress.done}/${assetProgress.total}`
+                        : "Generar toda la Biblia Visual"}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1 text-[10.5px] text-zinc-500">
+                  Arrastra una imagen propia sobre cualquier tarjeta o genera solo ese activo.
+                  Las URLs se guardan en <code className="text-zinc-400">gameState.assetUrls</code> y
+                  el Autopilot las reutiliza.
+                </p>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {episode.assetsManifest.characters.map((character) => (
                     <AssetCard
@@ -447,6 +850,13 @@ export function RpgStudioView({
                         character.voiceId,
                         character.requiresLipSync ? "lip-sync" : "voz en off",
                       ]}
+                      busy={busyAsset === `characters:${character.id}`}
+                      dragging={draggingAsset === `characters:${character.id}`}
+                      onDragState={(active) =>
+                        setDraggingAsset(active ? `characters:${character.id}` : null)
+                      }
+                      onUpload={(file) => void uploadAsset("characters", character.id, file)}
+                      onGenerate={() => generateAsset("characters", character.id)}
                     />
                   ))}
                   {episode.assetsManifest.sets.map((set) => (
@@ -456,6 +866,11 @@ export function RpgStudioView({
                       title={set.name}
                       subtitle="Set"
                       body={set.description}
+                      busy={busyAsset === `sets:${set.id}`}
+                      dragging={draggingAsset === `sets:${set.id}`}
+                      onDragState={(active) => setDraggingAsset(active ? `sets:${set.id}` : null)}
+                      onUpload={(file) => void uploadAsset("sets", set.id, file)}
+                      onGenerate={() => generateAsset("sets", set.id)}
                     />
                   ))}
                   {episode.assetsManifest.props.map((prop) => (
@@ -465,67 +880,122 @@ export function RpgStudioView({
                       title={prop.name}
                       subtitle="Prop"
                       body={prop.description}
+                      busy={busyAsset === `props:${prop.id}`}
+                      dragging={draggingAsset === `props:${prop.id}`}
+                      onDragState={(active) => setDraggingAsset(active ? `props:${prop.id}` : null)}
+                      onUpload={(file) => void uploadAsset("props", prop.id, file)}
+                      onGenerate={() => generateAsset("props", prop.id)}
                     />
                   ))}
                 </div>
               </section>
 
-              {/* Escenas por acto */}
+              {/* 3. Auditor */}
+              {issues && (
+                <section
+                  className={`rounded-2xl border p-4 ${
+                    auditErrors
+                      ? "border-red-500/30 bg-red-500/5"
+                      : auditWarnings
+                      ? "border-amber-500/25 bg-amber-500/5"
+                      : "border-emerald-500/25 bg-emerald-500/5"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <SectionTitle
+                      icon={auditWarnings || auditErrors ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
+                      title="Auditor de coherencia"
+                    />
+                    <span className="text-[10.5px] text-zinc-400">
+                      {auditErrors} error(es) · {auditWarnings} aviso(s)
+                    </span>
+                  </div>
+
+                  {issues.length === 0 ? (
+                    <p className="mt-2 text-[11.5px] text-emerald-300">
+                      Todo en coherencia: escenas, decisiones y HUD coinciden con la Biblia Visual.
+                    </p>
+                  ) : (
+                    <ul className="mt-3 space-y-2">
+                      {issues.map((issue) => (
+                        <li
+                          key={issue.id}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[11.5px] font-semibold text-zinc-100">
+                                {issue.severity === "error" ? "● " : "○ "}
+                                {issue.title}
+                              </p>
+                              <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                                {issue.detail}
+                              </p>
+                            </div>
+                            {issue.suggestion && (
+                              <button
+                                onClick={() => implementSuggestion(issue.suggestion!)}
+                                className="shrink-0 rounded-lg border border-signal/40 bg-signal/10 px-2 py-1 text-[10px] font-bold text-signal transition hover:bg-signal/20"
+                              >
+                                Implementar en Biblia Visual
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+
+              {/* 4. Escenas por acto */}
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
-                <SectionTitle icon={<Clapperboard size={14} />} title="Escenas por acto" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SectionTitle icon={<Clapperboard size={14} />} title="Escenas por acto" />
+                  <span className="text-[10.5px] text-zinc-500">
+                    Edita diálogo, prompts, cámara, música y modo de render.
+                  </span>
+                </div>
                 <div className="mt-3 space-y-4">
                   {ACT_ORDER.map((act) => {
                     const scenes = scenesByAct[act] || [];
-                    if (!scenes.length) return null;
                     return (
                       <div key={act}>
-                        <div className="mb-2 flex items-center gap-2">
-                          <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
-                            {ACT_LABEL[act]}
-                          </span>
-                          <span className="text-[10.5px] text-zinc-600">{scenes.length} escena(s)</span>
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
+                              {ACT_LABEL[act]}
+                            </span>
+                            <span className="text-[10.5px] text-zinc-600">
+                              {scenes.length} escena(s)
+                            </span>
+                          </div>
+                          <button
+                            onClick={() => addScene(act)}
+                            className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10.5px] font-semibold text-zinc-300 transition hover:border-signal/50 hover:text-white"
+                          >
+                            <Plus size={10} /> Añadir escena
+                          </button>
                         </div>
+                        {scenes.length === 0 && (
+                          <p className="rounded-lg border border-dashed border-zinc-800 px-3 py-2 text-[10.5px] text-zinc-600">
+                            Sin escenas en este acto.
+                          </p>
+                        )}
                         <div className="grid gap-2.5 md:grid-cols-2">
                           {scenes.map((scene) => (
-                            <div
+                            <SceneCard
                               key={scene.sceneNum}
-                              className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[12px] font-semibold text-zinc-100">
-                                  Escena {scene.sceneNum}
-                                </span>
-                                <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-mono text-zinc-300">
-                                  {scene.renderMode}
-                                </span>
-                              </div>
-                              <div className="mt-1 text-[10.5px] text-zinc-500">
-                                {scene.durationSec}s · {scene.wanClipsCount} clip(s) · {scene.cameraMotion}
-                              </div>
-                              {scene.audio.spokenText && (
-                                <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-300">
-                                  “{scene.audio.spokenText}”
-                                </p>
-                              )}
-                              <p className="mt-2 text-[10.5px] italic leading-relaxed text-zinc-500">
-                                ♪ {scene.audio.aiMusicPrompt}
-                              </p>
-                              <div className="mt-2 flex flex-wrap gap-1">
-                                {scene.audio.sfxTags.map((tag) => (
-                                  <span
-                                    key={tag}
-                                    className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400"
-                                  >
-                                    {tag}
-                                  </span>
-                                ))}
-                              </div>
-                              {scene.hudNotification && (
-                                <div className="mt-2 inline-flex items-center gap-1 rounded bg-signal/10 px-1.5 py-0.5 text-[10px] font-semibold text-signal">
-                                  <Gauge size={10} /> {scene.hudNotification.label}
-                                </div>
-                              )}
-                            </div>
+                              scene={scene}
+                              frameUrl={gameState?.sceneFrames?.[String(scene.sceneNum)]}
+                              busyAsset={busyAsset}
+                              onUpdate={(changes) => updateScene(scene.sceneNum, changes)}
+                              onUpdateAudio={(changes) => updateSceneAudio(scene.sceneNum, changes)}
+                              onRemove={() => removeScene(scene.sceneNum)}
+                              onMove={(direction) => moveScene(scene.sceneNum, direction)}
+                              onGenerateFrame={() => void generateSceneFrame(scene)}
+                              onUploadFrame={(file) => void uploadSceneFrame(scene.sceneNum, file)}
+                            />
                           ))}
                         </div>
                       </div>
@@ -534,7 +1004,7 @@ export function RpgStudioView({
                 </div>
               </section>
 
-              {/* 3. Render + reproductor */}
+              {/* 5. Render + reproductor */}
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <SectionTitle icon={<Film size={14} />} title="Render maestro" />
@@ -642,7 +1112,7 @@ export function RpgStudioView({
                 )}
               </section>
 
-              {/* 4. Decisiones */}
+              {/* 6. Decisiones */}
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
                 <SectionTitle icon={<Sparkles size={14} />} title="Decisión del espectador" />
                 <p className="mt-1 text-[11.5px] text-zinc-500">
@@ -785,21 +1255,66 @@ function AssetCard({
   subtitle,
   body,
   tags,
+  busy,
+  dragging,
+  onDragState,
+  onUpload,
+  onGenerate,
 }: {
   image?: string;
   title: string;
   subtitle: string;
   body: string;
   tags?: string[];
+  busy: boolean;
+  dragging: boolean;
+  onDragState: (active: boolean) => void;
+  onUpload: (file: File) => void;
+  onGenerate: () => void;
 }) {
+  const inputId = `rpg-asset-${subtitle}-${title}`.replace(/[^a-zA-Z0-9-]/g, "-");
   return (
     <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/60">
-      <div className="aspect-[4/3] w-full bg-zinc-900">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDragState(true);
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDragState(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDragState(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file) onUpload(file);
+        }}
+        className={`relative aspect-[4/3] w-full bg-zinc-900 transition ${
+          dragging ? "ring-2 ring-signal ring-inset" : ""
+        }`}
+        title="Arrastra y suelta una imagen propia aquí"
+      >
         {image ? (
           <img src={image} alt={title} className="h-full w-full object-cover" />
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-[10.5px] text-zinc-600">
-            Sin imagen todavía
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[10.5px] text-zinc-600">
+            <ImagePlus size={18} />
+            Arrastra una imagen o genera
+          </div>
+        )}
+        {dragging && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-signal">
+            <Upload size={18} />
+            <span className="text-[10px] font-bold">Soltar</span>
+          </div>
+        )}
+        {busy && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+            <Spinner size={16} />
           </div>
         )}
       </div>
@@ -820,6 +1335,293 @@ function AssetCard({
             ))}
           </div>
         )}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={onGenerate}
+            disabled={busy}
+            className="inline-flex items-center gap-1 rounded-lg border border-signal/40 bg-signal/10 px-2 py-1 text-[10px] font-bold text-signal transition hover:bg-signal/20 disabled:opacity-40"
+          >
+            {busy ? <Spinner size={10} /> : <Sparkles size={10} />}
+            {image ? "Regenerar" : "Generar imagen"}
+          </button>
+          <input
+            id={inputId}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUpload(file);
+              e.target.value = "";
+            }}
+          />
+          <label
+            htmlFor={inputId}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] font-semibold text-zinc-300 transition hover:border-zinc-500 hover:text-white"
+          >
+            <Upload size={10} /> Subir
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SceneCard({
+  scene,
+  frameUrl,
+  busyAsset,
+  onUpdate,
+  onUpdateAudio,
+  onRemove,
+  onMove,
+  onGenerateFrame,
+  onUploadFrame,
+}: {
+  scene: RpgSceneNode;
+  frameUrl?: string;
+  busyAsset: string | null;
+  onUpdate: (changes: Partial<RpgSceneNode>) => void;
+  onUpdateAudio: (changes: Partial<RpgSceneAudio>) => void;
+  onRemove: () => void;
+  onMove: (direction: -1 | 1) => void;
+  onGenerateFrame: () => void;
+  onUploadFrame: (file: File) => void;
+}) {
+  const busyFrame = busyAsset === `frame:${scene.sceneNum}`;
+  const inputId = `rpg-frame-${scene.sceneNum}`;
+
+  return (
+    <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] font-semibold text-zinc-100">Escena {scene.sceneNum}</span>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => onMove(-1)}
+            title="Subir escena"
+            className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-white"
+          >
+            <ArrowUp size={10} />
+          </button>
+          <button
+            onClick={() => onMove(1)}
+            title="Bajar escena"
+            className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:text-white"
+          >
+            <ArrowDown size={10} />
+          </button>
+          <button
+            onClick={onRemove}
+            title="Eliminar escena"
+            className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 transition hover:border-red-500/40 hover:text-red-300"
+          >
+            <Trash2 size={10} />
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <select
+          className="field py-1 text-[11px]"
+          value={scene.act}
+          onChange={(e) => onUpdate({ act: e.target.value as RpgSceneNode["act"] })}
+        >
+          {ACT_ORDER.map((act) => (
+            <option key={act} value={act}>
+              {ACT_LABEL[act]}
+            </option>
+          ))}
+        </select>
+        <select
+          className="field py-1 text-[11px]"
+          value={scene.renderMode}
+          onChange={(e) => onUpdate({ renderMode: e.target.value as RpgSceneNode["renderMode"] })}
+        >
+          <option value="wan_chained">wan_chained (acción)</option>
+          <option value="talking_portrait">talking_portrait (lip-sync)</option>
+        </select>
+      </div>
+
+      <label className="mt-2 block space-y-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          Diálogo / voiceover
+        </span>
+        <textarea
+          className="field min-h-[52px] w-full resize-y text-[11.5px] leading-relaxed"
+          value={scene.audio.spokenText || ""}
+          onChange={(e) => onUpdateAudio({ spokenText: e.target.value })}
+        />
+      </label>
+
+      <label className="mt-2 block space-y-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          Prompt visual (EN)
+        </span>
+        <textarea
+          className="field min-h-[52px] w-full resize-y text-[11px] leading-relaxed"
+          value={scene.initialImagePrompt}
+          onChange={(e) => onUpdate({ initialImagePrompt: e.target.value })}
+        />
+      </label>
+
+      <label className="mt-2 block space-y-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          Prompts de movimiento (uno por línea)
+        </span>
+        <textarea
+          className="field min-h-[64px] w-full resize-y text-[10.5px] leading-relaxed"
+          value={scene.chainMotionPrompts.join("\n")}
+          onChange={(e) =>
+            onUpdate({
+              chainMotionPrompts: e.target.value
+                .split("\n")
+                .map((line) => line.trim())
+                .filter(Boolean),
+            })
+          }
+        />
+      </label>
+
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Cámara
+          </span>
+          <input
+            className="field w-full py-1 text-[11px]"
+            value={scene.cameraMotion}
+            onChange={(e) => onUpdate({ cameraMotion: e.target.value })}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Duración / clips
+          </span>
+          <div className="flex gap-1">
+            <input
+              type="number"
+              min={4}
+              max={60}
+              className="field w-full py-1 text-[11px]"
+              value={scene.durationSec}
+              onChange={(e) => {
+                const duration = Math.max(4, Math.min(60, Number(e.target.value) || 12));
+                onUpdate({ durationSec: duration, wanClipsCount: Math.ceil(duration / 5) });
+              }}
+            />
+            <input
+              type="number"
+              min={1}
+              max={12}
+              className="field w-full py-1 text-[11px]"
+              value={scene.wanClipsCount}
+              onChange={(e) => onUpdate({ wanClipsCount: Math.max(1, Number(e.target.value) || 1) })}
+            />
+          </div>
+        </label>
+      </div>
+
+      <label className="mt-2 block space-y-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          Música (EN)
+        </span>
+        <input
+          className="field w-full py-1 text-[10.5px]"
+          value={scene.audio.aiMusicPrompt}
+          onChange={(e) => onUpdateAudio({ aiMusicPrompt: e.target.value })}
+        />
+      </label>
+
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <label className="space-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Ambiente
+          </span>
+          <input
+            className="field w-full py-1 text-[11px]"
+            value={scene.audio.musicMood}
+            onChange={(e) => onUpdateAudio({ musicMood: e.target.value })}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            SFX (coma)
+          </span>
+          <input
+            className="field w-full py-1 text-[11px]"
+            value={scene.audio.sfxTags.join(", ")}
+            onChange={(e) =>
+              onUpdateAudio({
+                sfxTags: e.target.value
+                  .split(",")
+                  .map((tag) => tag.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </label>
+      </div>
+
+      <div className="mt-2 flex items-center gap-2">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const file = e.dataTransfer.files?.[0];
+            if (file) onUploadFrame(file);
+          }}
+          className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900"
+          title="Arrastra aquí el frame inicial de la escena"
+        >
+          {busyFrame ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <Spinner size={12} />
+            </div>
+          ) : frameUrl ? (
+            <img src={frameUrl} alt={`Frame escena ${scene.sceneNum}`} className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-zinc-600">
+              <ImagePlus size={14} />
+            </div>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <button
+            onClick={onGenerateFrame}
+            disabled={busyFrame || !scene.initialImagePrompt.trim()}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] font-semibold text-zinc-300 transition hover:border-signal/50 hover:text-white disabled:opacity-40"
+            title="Pre-renderiza solo el primer frame de esta escena"
+          >
+            {busyFrame ? <Spinner size={10} /> : <Sparkles size={10} />}
+            {frameUrl ? "Regenerar frame" : "Generar frame"}
+          </button>
+          <input
+            id={inputId}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUploadFrame(file);
+              e.target.value = "";
+            }}
+          />
+          <label
+            htmlFor={inputId}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-400 transition hover:text-white"
+          >
+            <Upload size={10} /> Frame
+          </label>
+          {scene.hudNotification && (
+            <span className="inline-flex items-center gap-1 rounded bg-signal/10 px-1.5 py-0.5 text-[10px] font-semibold text-signal">
+              <Gauge size={10} /> {scene.hudNotification.label}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

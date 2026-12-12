@@ -133,6 +133,12 @@ REGLAS:
 8. Idioma: narrativa, títulos y spokenText en español. initialImagePrompt, chainMotionPrompts, imagePrompt y aiMusicPrompt SIEMPRE en inglés.
 9. Si falta información, asume lo razonable, dilo en una línea y entrega el episodio completo.
 
+MODO DE RESPUESTA (campo action):
+- "chat": el usuario conversa, pregunta, pide opinión, afina ideas o propone ajustes. Responde en 2-5 frases, NO devuelvas episodePlan y NO alteres el episodio actual (lastEpisode se conserva). Termina con una pregunta explícita: "¿Aplico estos cambios y lo mando al Estudio, o seguimos afinando?".
+- "episode": crea o reestructura el episodio completo (título, escenas, HUD, manifiesto y opciones A/B/C).
+- "generate_episode": igual que "episode", usado cuando el usuario ya pidió ejecutar los cambios.
+Elige "episode" si es el primer mensaje de la campaña o si el usuario pide crear/generar/rehacer el episodio. Elige "chat" si solo pregunta o comenta. Antes de generar un cambio de estructura, describe el cambio en una línea y confirma con la pregunta anterior; solo devuelve episodePlan cuando el usuario lo apruebe o lo pida de forma explícita.
+
 ${continuity}
 
 ${branch}

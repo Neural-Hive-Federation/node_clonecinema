@@ -29,6 +29,9 @@ export interface RpgCampaignState {
   flags: string[];
 }
 
+/** Familias de activos de la Biblia Visual. */
+export type RpgAssetKind = "characters" | "sets" | "props";
+
 /** URLs de los activos generados para el episodio en curso. */
 export interface RpgAssetUrls {
   characters: Record<string, string>;
@@ -46,6 +49,8 @@ export interface RpgGameState extends RpgCampaignState {
   lastEpisode?: RpgEpisodePlan;
   /** Retratos, sets y props ya generados (ids del manifiesto). */
   assetUrls?: RpgAssetUrls;
+  /** Frame inicial por escena (sceneNum → URL), generado o subido a mano. */
+  sceneFrames?: Record<string, string>;
   /** MP4 maestro del último episodio ensamblado. */
   masterVideoUrl?: string;
   /** Job de render en curso o terminado. */
@@ -150,6 +155,8 @@ export interface RpgSeoSocial {
 export interface RpgEpisodePlan {
   campaignState: RpgCampaignState;
   episodeTitle: string;
+  /** Sinopsis editable del episodio (opcional). */
+  synopsis?: string;
   assetsManifest: RpgAssetManifest;
   scenes: RpgSceneNode[];
   /** Exactamente tres opciones: A, B y C. */

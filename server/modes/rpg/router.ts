@@ -112,17 +112,32 @@ function bodyMessages(body: any): any[] {
   return [];
 }
 
+type RpgReplyAction = "chat" | "episode";
+
+/** El cliente puede forzar el tipo de respuesta; sin él decide el Director. */
+function forcedAction(body: any): RpgReplyAction | null {
+  if (body?.action === "chat") return "chat";
+  if (body?.action === "episode" || body?.action === "generate_episode") return "episode";
+  return null;
+}
+
 /**
- * Construye el episodio. Usa Gemini si hay clave; si no, el motor local.
+ * Construye la respuesta del Director. Usa Gemini si hay clave; si no, el
+ * motor local.
+ *
+ * `action: "chat"` devuelve solo texto: no toca `lastEpisode` ni `gameState`.
+ * `action: "episode"` devuelve el episodio completo.
  * Nunca devuelve `plan`: ese campo dispararía applyPlan() en el cliente y
  * tocaría `projects.shots`, que este modo no usa.
  */
 async function buildEpisode(body: any): Promise<{
   source: "gemini" | "local";
+  action: RpgReplyAction;
   reply: string;
-  episodePlan: RpgEpisodePlan;
+  episodePlan?: RpgEpisodePlan;
   warning?: string;
 }> {
+  const forced = forcedAction(body);
   const project: Project | null = body?.project || null;
   const previousCampaignState: RpgCampaignState | null =
     asGameState(body?.previousCampaignState) ||
@@ -144,8 +159,21 @@ async function buildEpisode(body: any): Promise<{
 
   const ai = getGenAI();
   if (!ai) {
+    if (forced === "chat") {
+      const lastUser = [...bodyMessages(body)].reverse().find((m) => m.role === "user");
+      return {
+        source: "local",
+        action: "chat",
+        reply: `${rpgLocalChatReply(
+          String(lastUser?.content || brief || "")
+        )} ¿Aplico estos cambios y lo mando al Estudio, o seguimos afinando?`.trim(),
+        warning:
+          "Modo local activo: no hay GEMINI_API_KEY configurada. Conversación con el motor de plantillas.",
+      };
+    }
     return {
       source: "local",
+      action: "episode",
       reply: cleanReply(
         `Episodio ${localFallback.campaignState.episodeNumber} generado con el motor local: ${localFallback.scenes.length} escenas, ${localFallback.choices.length} decisiones y HUD de ${localFallback.campaignState.hudStats.length} estadísticas. Configura GEMINI_API_KEY para que el Director escriba a medida.`,
         localFallback
@@ -201,17 +229,41 @@ async function buildEpisode(body: any): Promise<{
       action: "chat",
     });
 
+    // Solo el texto, sin episodio: el Estudio conserva el episodio actual.
+    const wantsEpisode =
+      forced === "episode" ||
+      (forced !== "chat" &&
+        (parsed.action === "episode" || parsed.action === "generate_episode"));
+
+    if (!wantsEpisode) {
+      const chatText =
+        typeof parsed.reply === "string" && parsed.reply.trim() && !JSON_REPLY_RE.test(parsed.reply)
+          ? parsed.reply.trim()
+          : "¿Seguimos afinando el episodio o lo aplico tal como está y lo mando al Estudio?";
+      return { source: "gemini", action: "chat", reply: chatText };
+    }
+
     const episodePlan = normalizeEpisodePlan(parsed.episodePlan, localFallback);
 
     return {
       source: "gemini",
+      action: "episode",
       reply: cleanReply(parsed.reply, episodePlan),
       episodePlan,
     };
   } catch (err: any) {
     console.error("rpg episode error:", err?.message);
+    if (forced === "chat") {
+      return {
+        source: "local",
+        action: "chat",
+        reply: rpgLocalChatReply(brief || ""),
+        warning: "El Director con IA falló. Respuesta del motor local.",
+      };
+    }
     return {
       source: "local",
+      action: "episode",
       reply: cleanReply(
         `La IA no respondió (${err?.message || "error desconocido"}). Episodio generado con el motor local.`,
         localFallback
@@ -229,6 +281,18 @@ async function buildEpisode(body: any): Promise<{
 const rpgChatHandler = async (req: any, res: any) => {
   const body = req.body || {};
   const result = await buildEpisode(body);
+
+  // Conversación: sin episodio y sin gameState, para no pisar `lastEpisode`.
+  if (result.action === "chat" || !result.episodePlan) {
+    return res.json({
+      mode: result.source,
+      modeId: "rpg",
+      action: "chat",
+      reply: result.reply,
+      warning: result.warning,
+    });
+  }
+
   res.json({
     mode: result.source,
     modeId: "rpg",
@@ -245,8 +309,16 @@ const rpgAnalyzeHandler = async (req: any, res: any) => {
   const body = req.body || {};
   const result = await buildEpisode({
     ...body,
+    action: "generate_episode",
     brief: body.brief || body.url || "",
   });
+  if (!result.episodePlan) {
+    return res.status(422).json({
+      success: false,
+      modeId: "rpg",
+      error: result.reply || "El Director no devolvió un episodio.",
+    });
+  }
   res.json({
     mode: result.source,
     modeId: "rpg",
